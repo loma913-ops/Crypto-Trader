@@ -1,0 +1,223 @@
+[exchange]
+name = "poloniex"
+base_url = "https://api.poloniex.com"
+quote_currency = "USDT"
+watchlist = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT"]
+candle_interval = "HOUR_4"
+candle_interval_seconds = 14400
+request_timeout_seconds = 15
+max_retries = 3
+retry_backoff_seconds = 1.0
+max_retry_delay_seconds = 30.0
+rate_limit_requests_per_second = 5.0
+rate_limit_burst = 5
+candles_per_page = 500
+
+[strategy]
+active_strategy = "donchian_ema"
+
+[strategy.common]
+atr_period = 14
+atr_stop_multiplier = "3.0"
+stop_ratchet_min_pct = "0.005"
+stop_ratchet_min_ticks = 2
+reentry_cooldown_bars = 3
+
+[strategy.donchian_ema]
+ema_period = 200
+donchian_entry_lookback = 30
+donchian_exit_lookback = 10
+
+[strategy.ichimoku]
+tenkan_period = 20
+kijun_period = 60
+senkou_b_period = 120
+displacement = 30
+require_bullish_future_kumo = true
+require_chikou_above_price = true
+exit_mode = "kijun_cross"
+
+[strategy.keltner_breakout]
+trend_ema_period = 200
+channel_ema_period = 20
+channel_atr_period = 14
+upper_atr_multiplier = "2.0"
+exit_atr_multiplier = "0.5"
+
+[strategy.supertrend_rsi]
+trend_ema_period = 200
+st_atr_period = 14
+st_multiplier = "3.0"
+rsi_period = 14
+rsi_min = "45"
+rsi_max = "80"
+require_fresh_flip = true
+
+
+[strategy.dual_ema_adx]
+trend_ema_period = 200
+fast_ema_period = 20
+slow_ema_period = 50
+adx_period = 14
+adx_threshold = "25"
+require_fresh_signal = true
+
+[risk]
+risk_per_trade_pct = "0.010"
+max_asset_notional_pct = "0.25"
+min_quote_reserve_pct = "0.15"
+min_notional_buffer_multiplier = "1.05"
+daily_loss_halt_pct = "0.05"
+max_drawdown_halt_pct = "0.15"
+max_consecutive_errors = 3
+
+[execution]
+ioc_slippage_cap_pct = "0.004"
+smart_order_retries = 3
+lock_ttl_seconds = 300
+confirm_nonce_ttl_seconds = 60
+
+[backtest]
+initial_capital_usdt = "400.00"
+taker_fee_pct = "0.002"
+slippage_pct = "0.002"
+history_days = 820
+candles_dir = "data/candles"
+report_path = "reports/stage1_summary.md"
+walk_forward_train_bars = 1080
+walk_forward_test_bars = 540
+walk_forward_step_bars = 540
+sensitivity_entry_lookbacks = [15, 20, 30]
+sensitivity_exit_lookbacks = [8, 10, 15]
+sensitivity_atr_multipliers = ["2.0", "2.5", "3.0"]
+sensitivity_cooldown_bars = [0, 3, 6]
+canary_test_capitals_usdt = ["50", "100", "150", "200", "300", "400", "450"]
+
+[comparison]
+strategies = ["donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx"]
+report_path = "reports/strategy_comparison.md"
+stress_slippage_levels = ["0.001", "0.002", "0.003", "0.005"]
+weight_total_return = "0.25"
+weight_calmar = "0.25"
+weight_profit_factor = "0.20"
+weight_oos_avg_return = "0.20"
+weight_oos_positive_ratio = "0.10"
+
+[[comparison.ichimoku_presets]]
+label = "crypto_strict_kijun"
+tenkan_period = 20
+kijun_period = 60
+senkou_b_period = 120
+displacement = 30
+require_bullish_future_kumo = true
+require_chikou_above_price = true
+exit_mode = "kijun_cross"
+
+[[comparison.ichimoku_presets]]
+label = "crypto_relaxed_kijun"
+tenkan_period = 20
+kijun_period = 60
+senkou_b_period = 120
+displacement = 30
+require_bullish_future_kumo = false
+require_chikou_above_price = false
+exit_mode = "kijun_cross"
+
+[[comparison.ichimoku_presets]]
+label = "crypto_relaxed_kumo"
+tenkan_period = 20
+kijun_period = 60
+senkou_b_period = 120
+displacement = 30
+require_bullish_future_kumo = false
+require_chikou_above_price = false
+exit_mode = "kumo_break"
+
+[[comparison.ichimoku_presets]]
+label = "classic_strict_kijun"
+tenkan_period = 9
+kijun_period = 26
+senkou_b_period = 52
+displacement = 26
+require_bullish_future_kumo = true
+require_chikou_above_price = true
+exit_mode = "kijun_cross"
+
+[[comparison.ichimoku_presets]]
+label = "classic_relaxed_kijun"
+tenkan_period = 9
+kijun_period = 26
+senkou_b_period = 52
+displacement = 26
+require_bullish_future_kumo = false
+require_chikou_above_price = false
+exit_mode = "kijun_cross"
+
+[[comparison.ichimoku_presets]]
+label = "classic_relaxed_kumo"
+tenkan_period = 9
+kijun_period = 26
+senkou_b_period = 52
+displacement = 26
+require_bullish_future_kumo = false
+require_chikou_above_price = false
+exit_mode = "kumo_break"
+
+[optimizer]
+strategies = ["donchian_ema", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "ichimoku"]
+report_path = "reports/optimization_report.md"
+train_ratio = "0.70"
+min_train_trades = 25
+max_train_drawdown_pct = "30.0"
+min_neighbor_profitable_ratio = "0.50"
+top_candidates_to_show = 3
+
+[optimizer.donchian_ema]
+ema_periods = [150, 200, 250]
+entry_lookbacks = [20, 30, 40]
+exit_lookbacks = [8, 10, 15]
+
+[optimizer.keltner_breakout]
+trend_ema_periods = [150, 200]
+channel_ema_periods = [20, 30]
+upper_atr_multipliers = ["1.5", "2.0", "2.5"]
+exit_atr_multipliers = ["0.0", "0.5", "1.0"]
+
+[optimizer.supertrend_rsi]
+trend_ema_periods = [150, 200]
+st_atr_periods = [10, 14, 20]
+st_multipliers = ["3.0", "3.5", "4.0"]
+rsi_mins = ["45", "50"]
+rsi_maxs = ["75", "80"]
+
+[optimizer.dual_ema_adx]
+trend_ema_periods = [150, 200]
+fast_ema_periods = [15, 20, 25]
+slow_ema_periods = [45, 55, 65]
+adx_thresholds = ["20", "25", "30"]
+
+[optimizer.ichimoku]
+require_bullish_future_kumo = [true, false]
+require_chikou_above_price = [true, false]
+exit_modes = ["kijun_cross", "kumo_break"]
+
+[[optimizer.ichimoku.period_sets]]
+label = "crypto_20_60_120_30"
+tenkan_period = 20
+kijun_period = 60
+senkou_b_period = 120
+displacement = 30
+
+[[optimizer.ichimoku.period_sets]]
+label = "crypto_15_45_90_30"
+tenkan_period = 15
+kijun_period = 45
+senkou_b_period = 90
+displacement = 30
+
+[[optimizer.ichimoku.period_sets]]
+label = "classic_9_26_52_26"
+tenkan_period = 9
+kijun_period = 26
+senkou_b_period = 52
+displacement = 26

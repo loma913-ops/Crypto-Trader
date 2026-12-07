@@ -9,7 +9,7 @@
 
 * **Delivery Sequencing & Tooling:** Staged milestone build using Python 3.14 and `uv`. Build and validate **Stage 1** first (config schema/loader, `ExchangeAdapter`, Poloniex public market-data client with local candle cache, pure-Python `Decimal` strategy/risk engine, local backtest runner with sensitivity/walk-forward/sub-$500 `minAmount` feasibility reporting, and unit tests) before building **Stage 2** (Firebase Cloud Functions, Firestore store/rules, LLM veto gate, Telegram webhook, `PaperAdapter`) and **Stage 3** (Canary to Live).
 * **Market, Account Isolation & Capital Scale:** Spot-only execution denominated in `USDT` (configurable via adapter) on a dedicated Poloniex account (or sub-account) with a fixed 4-pair watchlist (`BTC_USDT`, `ETH_USDT`, `SOL_USDT`, `LINK_USDT`), verified against automated `/markets` and `/v2/currencies` health checks. Seed capital is under $500 USDT, so Stage 1 explicitly validates trade sizing against Poloniex `minAmount` and calculates the safe Canary `max_capital_override_usdt` floor.
-* **Strategy & Pure-Python Math:** Single strategy: 4-hour Donchian channel breakout filtered by a long-period trend EMA and sized with Wilder ATR, implemented in pure-Python `Decimal` (zero NumPy/Pandas bloat, exact parity between backtest and Cloud Run). Includes a configurable per-symbol `reentry_cooldown_bars` parameter after stop-outs to avoid whipsaw re-entries, and deterministic multi-signal ranking by risk-adjusted breakout strength `(Close - Prior_Donchian_High) / ATR_14` descending (tie-broken by watchlist config order).
+* **Strategy & Pure-Python Math:** Pluggable `TradingStrategy` registry (`functions/core/strategies/`) selected via `strategy.active_strategy` in `config/agent_config.toml` supporting 5 strategies (`donchian_ema`, `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and strictly causal `ichimoku`), implemented in pure-Python `Decimal` (zero NumPy/Pandas bloat, exact parity between backtest and Cloud Run). All strategies share unified ATR stops/ratchets, configurable per-symbol `reentry_cooldown_bars`, and deterministic multi-signal ranking (tie-broken by watchlist config order). Head-to-head comparison (`backtest/compare_strategies.py` -> `reports/strategy_comparison.md`) ranked `donchian_ema` #1 (`+13.31%`, PF `1.17`, MaxDD `20.80%`), followed by `keltner_breakout` (`+8.96%`, PF `1.13`) and `supertrend_rsi` (`+4.36%`, lowest MaxDD `15.33%`, highest OOS avg `+1.75%`), while `dual_ema_adx` (`-0.31%`) and `ichimoku` (`-28.21%`) trailed. `donchian_ema` remains the active strategy.
 * **AI Architecture & News Feeds:** Hybrid model. Deterministic Python handles all indicator math, volatility-adjusted position sizing, stop calculation, and exits. Gemini Developer API via the official `google-genai` SDK (API key in `OPS_SECRETS`, config-driven Flash-class model ID) is called strictly on demand when a deterministic entry signal triggers, acting solely as a fail-closed binary `APPROVE` / `VETO` gate. Qualitative context comes from config-driven keyless curated RSS feeds plus Poloniex status/announcements filtered locally by asset, `USDT`, and Poloniex keywords (tolerating partial feed outages if at least 1 feed succeeds; failing closed with `VETO` if all feeds fail).
 * **Execution, Partial Fills & Dust:** Marketable `LIMIT` orders with `timeInForce: "IOC"` and a config-driven slippage cap for entries (`MARKET` fallback for urgent exits), paired immediately upon fill with an exchange-native Poloniex `STOP` Smart Order (`POST /smartorders`) calculated via ATR and ratcheted strictly upward on 4-hour closes (`PUT /smartorders/{id}`). Exchange `minAmount` defines the dust boundary: valid partial fills at or above `minAmount` receive a `STOP` Smart Order sized to the floored net base balance after fees; untradable sub-`minAmount` partial fills do not open a tracked position, log `PARTIAL_FILL_DUST`, and alert Telegram. Reconciliation ignores sub-`minAmount` dust for phantom-position checks while still counting it in mark-to-market equity.
 * **Risk, Reconciliation & Post-Halt Recovery:** 1% to 2% equity risk per trade based on stop distance, 25% to 30% max notional cap per asset, and 15% to 20% minimum `USDT` reserve. Portfolio circuit breakers (daily loss, peak drawdown, or repeated API/reconciliation failures, including any unexplained watchlist balance at or above `minAmount` on the dedicated account) trigger `HALTED_SOFT`. Every 4-hour run reconciles exchange balances and `GET /wallets/activity` first to adjust the equity high-water mark for manual deposits or withdrawals without triggering false drawdown halts. Normal `/pause` to `/resume` keeps HWM and daily baseline intact; resuming from a daily-loss or max-drawdown halt requires explicit two-step confirmation (`/resume confirm <nonce>`) that re-anchors HWM and daily baseline to current reconciled equity and logs an audit event.
@@ -25,11 +25,11 @@
 * **Sub-$500 Seed Capital vs. Exchange Minimums:** Volatility-adjusted sizing on an account under $500 USDT (especially in Canary mode) can produce orders smaller than Poloniex's per-pair `minAmount`. Those setups must be skipped (`SKIPPED_BELOW_MIN_NOTIONAL`) rather than upsized beyond the risk limit, and Stage 1 explicitly computes the minimum viable Canary `max_capital_override_usdt`.
 * **Partial IOC Fills & Residual Fee Dust:** Spot fees and `quantityScale` flooring can leave tiny sub-`minAmount` residual balances. Using exchange `minAmount` as the dust boundary prevents false reconciliation halts while still alerting on untradable partial-fill dust.
 
-## Remaining Verification Items (Resolved During Stage 1 & Stage 2)
+## Remaining Verification Items (Stage 1 Resolved; Stage 2 Pending)
 
-* **Live Poloniex Market Rules:** Verify current `priceScale`, `quantityScale`, `minAmount`, and orderbook liquidity for `BTC_USDT`, `ETH_USDT`, `SOL_USDT`, and `LINK_USDT` from Poloniex `/markets`, and compute the exact sub-$500 Canary `max_capital_override_usdt` floor during Stage 1.
-* **Final Strategy Hyperparameters:** Lock Donchian entry/exit lookbacks (baseline 20-bar / 10-bar), trend EMA period (baseline 200-bar on 4-hour candles), ATR stop multiplier (baseline 2.5x ATR), and `reentry_cooldown_bars` via Stage 1 sensitivity and walk-forward backtesting.
-* **Stage 2 External Endpoints:** Verify exact curated keyless RSS feed URLs, Poloniex status/announcements feed accessibility, and the exact stable Gemini Flash / Flash-Lite model ID on the Gemini Developer API when starting Stage 2.
+* **Live Poloniex Market Rules (Resolved in Stage 1):** Verified all 4 watchlist pairs (`BTC_USDT`, `ETH_USDT`, `SOL_USDT`, `LINK_USDT`) are `NORMAL` with `minAmount = 1 USDT`. Stage 1 feasibility confirmed zero `minAmount` skips down to `$50` USDT, establishing `$50` as the minimum viable Stage 3 Canary `max_capital_override_usdt` floor.
+* **Final Strategy Hyperparameters (Resolved in Stage 1):** Locked `EMA = 200`, `Donchian Entry = 30`, `Donchian Exit = 10`, `ATR = 14` with `3.0x ATR` stop multiplier, `reentry_cooldown_bars = 3`, `risk_per_trade_pct = 0.010` (`1.0%`), and `max_asset_notional_pct = 0.25` (`25%`) in `config/agent_config.toml` based on `reports/stage1_summary.md` (`+13.31%` return, `1.17` profit factor, `20.80%` max drawdown over 4,911 aligned 4-hour bars).
+* **Stage 2 External Endpoints (Pending Stage 2):** Verify exact curated keyless RSS feed URLs, Poloniex status/announcements feed accessibility, and the exact stable Gemini Flash / Flash-Lite model ID on the Gemini Developer API when starting Stage 2.
 
 ---
 
@@ -113,7 +113,7 @@ All exchange-specific networking, request signing, precision rounding, and error
 
 ### Configuration & Secret Boundary
 
-* **Static Config File (`config/agent_config.toml`):** Version-controlled, bundled with deployment, and validated fail-fast at startup by `functions/config.py` (throwing explicit errors on missing or invalid values, with zero hardcoded fallback defaults). Holds: watchlist (`BTC_USDT`, `ETH_USDT`, `SOL_USDT`, `LINK_USDT`), quote currency, strategy lookbacks/multipliers/`reentry_cooldown_bars`, risk/exposure/reserve/drawdown thresholds, IOC slippage cap, fee assumptions, retry limits, lock/nonce TTLs, RSS feed URLs and keyword filters, and Gemini model ID/timeout/temperature.
+* **Static Config File (`config/agent_config.toml`):** Version-controlled, bundled into the Firebase `functions/` deploy artifact, and validated fail-fast at startup by `functions/config.py` (throwing explicit errors on missing or invalid values, with zero hardcoded fallback defaults). Holds: watchlist (`BTC_USDT`, `ETH_USDT`, `SOL_USDT`, `LINK_USDT`), quote currency, rate-limit parameters, `strategy.active_strategy` and per-strategy blocks, risk/exposure/reserve/drawdown thresholds, IOC slippage cap, fee assumptions, retry limits, lock/nonce TTLs, plus Stage 2 `[llm]`, `[news]`, and `[telegram]` operational configs.
 * **Mutable Runtime Config (Firestore `config/runtime`):** Holds strictly operational controls (`mode`, `paused`, `halted`, `halt_reason`, `max_capital_override_usdt`) so operators can promote stages (`SHADOW` -> `CANARY` -> `LIVE`), pause, or halt without redeploying, while static risk rails and the asset allowlist remain protected by git review and deployment.
 * **Secret Manager (2 JSON Secrets):**
   * `EXCHANGE_SECRETS`: Poloniex API key and API secret.
@@ -127,6 +127,7 @@ Crypto-Trader/
 │   └── agent_config.toml           # Fail-fast static configuration (watchlist, strategy, risk, feeds, LLM)
 ├── functions/
 │   ├── main.py                     # Cloud Run functions entrypoints (4h cron + Telegram webhook)
+│   ├── requirements.txt            # Production-only exported dependencies for Firebase Functions deploy
 │   ├── config.py                   # Strict config file loader & validator (zero hardcoded fallbacks)
 │   ├── adapters/
 │   │   ├── base.py                 # Abstract ExchangeAdapter protocol & normalized Decimal dataclasses
@@ -134,19 +135,27 @@ Crypto-Trader/
 │   │   └── paper.py                # Firestore-backed Shadow Paper Trading adapter
 │   ├── core/
 │   │   ├── reconciler.py           # Balance sync, dust boundary, wallet cashflow HWM adjustment, stop sync
-│   │   ├── strategy.py             # Pure-Python Decimal Donchian, EMA, Wilder ATR, cooldown & ranking
+│   │   ├── strategy.py             # Facade re-exporting TradingStrategy registry and indicators
+│   │   ├── strategies/             # Pluggable Decimal strategies (donchian_ema, keltner_breakout, supertrend_rsi, dual_ema_adx, ichimoku)
 │   │   ├── risk.py                 # Volatility sizing, exposure caps, minAmount checks, circuit breakers
 │   │   └── executor.py             # Marketable IOC entry, partial-fill dust guard, Smart Order placement/ratchet
 │   ├── llm/
 │   │   ├── news_fetcher.py         # Keyless RSS + Poloniex status aggregator with partial-failure tolerance
 │   │   └── veto_gate.py            # google-genai Gemini Developer API prompt builder & fail-closed JSON parser
 │   └── ops/
+│       ├── rate_limit.py           # Shared TokenBucketRateLimiter & Retry-After parser for all external APIs
 │       ├── secrets.py              # Loader for EXCHANGE_SECRETS & OPS_SECRETS JSON bundles
 │       ├── telegram.py             # Alert formatting + authenticated webhook command router
 │       └── store.py                # Firestore transactional store (native Timestamps, revision checks)
 ├── backtest/
-│   ├── fetch_candles.py            # Paginated Poloniex 4h OHLCV downloader into gitignored data/candles/
-│   └── run_backtest.py             # Baseline, sensitivity grid, walk-forward & sub-$500 minAmount report
+│   ├── fetch_candles.py            # Gap-free paginated Poloniex 4h OHLCV downloader into data/candles/
+│   ├── run_backtest.py             # Next-bar-open Stage 1 report & blind walk-forward (reports/stage1_summary.md)
+│   ├── compare_strategies.py       # Side-by-side 5-strategy & slippage stress report (reports/strategy_comparison.md)
+│   └── optimize_strategies.py      # Anti-overfitting 70/30 Train/Holdout plateau explorer (reports/optimization_report.md)
+├── reports/
+│   ├── stage1_summary.md
+│   ├── strategy_comparison.md
+│   └── optimization_report.md
 ├── data/
 │   └── candles/                    # Gitignored local candle cache for Stage 1 backtesting
 ├── tests/                          # Pytest unit and integration test suite
@@ -186,8 +195,8 @@ The core engine interacts exclusively with normalized methods (using `Decimal` f
 
 The agent evaluates only fully closed 4-hour UTC candles (`00:00`, `04:00`, `08:00`, `12:00`, `16:00`, `20:00`) by scheduling Cloud Scheduler 60 seconds after the candle boundary (`1 0,4,8,12,16,20 * * *` UTC). All indicator math is implemented in pure-Python `Decimal`.
 
-* **Trend Filter:** Close price must be greater than $\text{EMA}_{200}$ on the 4-hour chart (baseline value; finalized in Stage 1 backtesting).
-* **Entry Trigger:** Close price breaks above the highest high of the prior $N_{\text{entry}}$ closed candles (baseline Donchian upper channel: $N_{\text{entry}} = 20$), no active position exists for that symbol, and the symbol is not within its post-stop-out cooldown window (`reentry_cooldown_bars` closed 4-hour bars after a stop-out).
+* **Trend Filter:** Close price must be greater than $\text{EMA}_{200}$ on the 4-hour chart (validated in Stage 1).
+* **Entry Trigger:** Close price breaks above the highest high of the prior $N_{\text{entry}}$ closed candles (Stage 1 locked Donchian upper channel: $N_{\text{entry}} = 30$), no active position exists for that symbol, and the symbol is not within its post-stop-out cooldown window (`reentry_cooldown_bars = 3` closed 4-hour bars after a stop-out).
 * **Multi-Signal Candidate Ranking:** When multiple symbols trigger valid breakouts on the same 4-hour candle, candidates are sorted descending by risk-adjusted breakout strength:
 
 $$\text{Score} = \frac{\text{Close} - \text{Prior\_Donchian\_High}}{\text{ATR}_{14}}$$
@@ -198,14 +207,14 @@ using the configured watchlist order (`BTC_USDT`, `ETH_USDT`, `SOL_USDT`, `LINK_
 
 $$P_{\text{stop}} = P_{\text{entry\_ref}} - (k \times \text{ATR}_{14})$$
 
-where $k$ starts at `2.5` (subject to Stage 1 backtest validation) and $\text{ATR}_{14}$ uses Wilder smoothing.
+where $k$ is locked at `3.0` (validated in Stage 1) and $\text{ATR}_{14}$ uses Wilder smoothing.
 
 * **Ratcheting Stop-Loss (Open Positions):** On each 4-hour close, compute the candidate trailing stop $P_{\text{trail}} = \text{Close} - (k \times \text{ATR}_{14})$. Update the exchange Smart Order via `PUT /smartorders/{id}` strictly if $P_{\text{trail}} > P_{\text{current\_stop}}$ by at least the configured minimum noise threshold (for example, 0.5% or 2 ticks) to avoid unnecessary API churn. Never lower an existing stop.
 * **Trend Exit Signal:** Close price drops below the lowest low of the prior $N_{\text{exit}}$ closed candles (baseline Donchian lower channel: $N_{\text{exit}} = 10$). The agent cancels the active Smart Order and exits via marketable `IOC` (falling back to `MARKET` if unfilled).
 
 ### Volatility-Adjusted Position Sizing & Portfolio Caps
 
-Let $E$ be effective mark-to-market spot equity in quote currency (`USDT`) (capped by `max_capital_override_usdt` when set in `CANARY` mode), $r$ be target risk per trade (baseline `0.015`, within the 1% to 2% band), $c_{\text{asset}}$ be max notional per asset (baseline `0.25` to `0.30`), and $c_{\text{reserve}}$ be minimum resting quote reserve (baseline `0.15` to `0.20`). All parameters are loaded from `config/agent_config.toml`.
+Let $E$ be effective mark-to-market spot equity in quote currency (`USDT`) (capped by `max_capital_override_usdt` when set in `CANARY` mode), $r$ be target risk per trade (locked at `0.010`, within the 1% to 2% band), $c_{\text{asset}}$ be max notional per asset (`0.25`), and $c_{\text{reserve}}$ be minimum resting quote reserve (`0.15`). All parameters are loaded from `config/agent_config.toml`.
 
 1. **Risk-Based Quantity:**
 
@@ -245,8 +254,8 @@ The LLM is strictly a fail-closed qualitative filter called **only** when the de
 ### Integration & Data Inputs
 
 * **Provider & SDK:** Gemini Developer API via the official `google-genai` Python SDK, authenticating with the API key stored in `OPS_SECRETS` and using a config-driven Flash-class model ID from `config/agent_config.toml` (for example, the latest stable Gemini Flash or Flash-Lite model verified at Stage 2 build time).
-* **1. Deterministic Setup Snapshot (Compact JSON):** Symbol, current close, Donchian breakout magnitude, normalized breakout score, distance to $\text{EMA}_{200}$, $\text{ATR}_{14}$ as % of price, proposed stop distance %, current portfolio deployed %, and open position count.
-* **2. Keyless Curated News & Incident Feed:** Headlines and publication timestamps from the last 24 hours pulled from config-driven keyless RSS feeds (such as CoinDesk, The Block, Cointelegraph) plus Poloniex status/announcements, filtered locally by keywords matching the target base asset, `USDT`, and Poloniex. Text is truncated to configured length bounds and wrapped in explicit untrusted-data delimiters to reduce prompt-injection risk.
+* **1. Strategy-Agnostic Deterministic Setup Snapshot (Compact JSON):** Serialized directly from `EntryCandidate` (`strategy_name`, `symbol`, `close`, `atr_value` as % of price, `breakout_score`, proposed stop distance %, strategy-specific `metadata` such as Donchian/EMA/Supertrend/RSI/Keltner values, current portfolio deployed %, and open position count).
+* **2. Keyless Curated News & Incident Feed:** Headlines and publication timestamps from the last 24 hours pulled from `[news]` config-driven keyless RSS feeds (such as CoinDesk, The Block, Cointelegraph) plus Poloniex status/announcements using `TokenBucketRateLimiter`, filtered locally by keywords matching the target base asset, `USDT`, and Poloniex. Text is truncated to configured length bounds and wrapped in explicit untrusted-data delimiters to reduce prompt-injection risk.
 
 ### Strict Output Schema
 
@@ -285,16 +294,18 @@ Each scheduled 4-hour execution acquires a distributed Firestore transaction lea
    * Reset `daily_baseline_usdt` at the `00:00 UTC` boundary (after cashflow reconciliation).
    * Recompute total mark-to-market equity and evaluate daily loss and max drawdown rules. If breached, transactionally set `halted = true` (`HALTED_SOFT`), cancel resting limit orders, notify Telegram, and abort new entries.
 
-3. **Health Check Watchlist:**
+3. **Health Check Watchlist & Load Strategy:**
+   * Instantiate the active strategy via `build_strategy(config.strategy)` and fetch at least `strategy.warmup_bars + 2` closed 4-hour candles per healthy symbol (using `TokenBucketRateLimiter` for all Poloniex calls).
    * Query `/markets` and `/v2/currencies` to verify each watchlist symbol (`BTC_USDT`, `ETH_USDT`, `SOL_USDT`, `LINK_USDT`) is online and tradable; skip any degraded pair with a warning alert.
 
 4. **Manage Open Positions First (Exits & Stop Ratchets):**
-   * If an open position hits its 4-hour Donchian exit signal: cancel its Smart Order, execute a marketable `IOC` sell (limit = best bid $\times (1 - \text{slippage\_cap})$), submit a `MARKET` sell for any unfilled remainder above `minAmount`, update `positions/{symbol}` to `FLAT`, and append the exit event to `positions/{symbol}/events/{event_id}`.
-   * Otherwise, if the new ATR trailing stop exceeds the current Smart Order stop price beyond the configured ratchet threshold, call `PUT /smartorders/{id}`, update `positions/{symbol}`, and append a `STOP_RATCHET` event.
+   * Evaluate each open position with `strategy.evaluate_open(...)`.
+   * If the active strategy emits an `ExitSignal`: cancel its Smart Order, execute a marketable `IOC` sell (limit = best bid $\times (1 - \text{slippage\_cap})$), submit a `MARKET` sell for any unfilled remainder above `minAmount`, update `positions/{symbol}` to `FLAT`, and append the exit event (including `strategy_name` and exit reason) to `positions/{symbol}/events/{event_id}`.
+   * Otherwise, if `strategy.evaluate_open(...)` emits a `RatchetSignal` exceeding the configured threshold, call `PUT /smartorders/{id}`, update `positions/{symbol}`, and append a `STOP_RATCHETED` event.
 
 5. **Evaluate New Entries (Only if Active, Unpaused, Unhalted & Under Exposure Caps):**
-   * Filter watchlist symbols with no open position and outside `reentry_cooldown_bars`, evaluate trend and Donchian breakout triggers, and sort valid candidates descending by `(Close - Prior_Donchian_High) / ATR_14` (tie-broken by watchlist order).
-   * For each sized candidate that clears exchange `minAmount` (plus fee/slippage buffer), invoke the LLM Veto Gate.
+   * Filter watchlist symbols with no open position, not exited on this cycle, and outside `reentry_cooldown_bars`; evaluate candidates via `strategy.evaluate_entry(...)` and rank via `rank_entry_candidates(...)` (descending by `breakout_score`, tie-broken by watchlist order).
+   * Apply fee-inclusive reserve sizing (ensuring entry notional plus taker fee never dips `free_usdt` below `min_quote_reserve_pct`) and check exchange `minAmount` (plus fee/slippage buffer); invoke the LLM Veto Gate on valid candidates.
    * On `APPROVE`: place a marketable `IOC` buy order (`type: "LIMIT"`, `timeInForce: "IOC"`, limit price = best ask $\times (1 + \text{slippage\_cap})$).
    * Immediately verify actual filled quantity and net available base balance (accounting for base-asset trading fees), then floor to `quantityScale`:
      * If `floored_qty * avg_price >= minAmount`: immediately place the protective `STOP` Smart Order via `POST /smartorders` for `floored_qty` with configured rapid retries (baseline 3). If Smart Order creation still fails, execute an immediate `MARKET` sell of `floored_qty`, set `HALTED_SOFT`, and fire a critical Telegram alert.
@@ -320,10 +331,10 @@ Because only Cloud Run functions (using the Firebase Admin SDK) access Firestore
 | `config/runtime` | `mode` (`SHADOW` \| `CANARY` \| `LIVE`), `paused`, `halted`, `halt_reason`, `halt_type` (`NONE` \| `FINANCIAL` \| `OPERATIONAL`), `max_capital_override_usdt`, `revision`, `updatedAt` | Mutable operational control document only (static params live in `config/agent_config.toml`). |
 | `state/portfolio` | `equity_usdt`, `free_usdt`, `hwm_usdt`, `daily_baseline_usdt`, `daily_baseline_date_utc`, `last_wallet_sync_at` (Timestamp), `consecutive_errors`, `pending_confirm_action` (`FLATTEN` \| `RESUME_REANCHOR` \| `NONE`), `pending_confirm_nonce`, `pending_confirm_started_at` (Timestamp), `pending_confirm_duration_seconds`, `pending_confirm_expires_at` (Timestamp), `revision`, `updatedAt` | Live accounting, cashflow-adjusted HWM tracking, and two-step Telegram confirmation state. |
 | `state/lock` | `holder_id`, `startedAt` (Timestamp), `durationSeconds`, `expiresAt` (Timestamp), `revision`, `updatedAt` | Transactional lease lock preventing overlapping cron, `/sync`, or `/flatten` executions. |
-| `positions/{symbol}` | `status` (`OPEN` \| `FLAT`), `qty`, `entry_price`, `entry_at` (Timestamp), `smart_order_id`, `stop_price`, `initial_stop_price`, `cooldown_until_candle_at` (Timestamp), `revision`, `updatedAt` | Flat, bounded current position state per watchlist symbol (also backs `PaperAdapter` in Shadow Mode). |
-| `positions/{symbol}/events/{event_id}` | `event_type` (`ENTRY_OPENED` \| `STOP_RATCHETED` \| `EXIT_TREND` \| `EXIT_STOP_TRIGGERED` \| `EXIT_FLATTEN` \| `PARTIAL_FILL_DUST`), `qty`, `price`, `fee_usdt`, `realized_pnl_usdt`, `smart_order_id`, `client_order_id`, `createdAt` (Timestamp) | Append-only historical ledger of all trade lifecycles and position mutations (never overwrites history when a symbol re-enters). |
-| `cycles/{cycle_id}` | `candle_close_at` (Timestamp), `equity_usdt`, `signals[]`, `actions[]`, `errors[]`, `duration_ms`, `createdAt` (Timestamp) | Audit log of every 4-hour evaluation run. |
-| `llm_decisions/{decision_id}` | `symbol`, `model_id`, `prompt_hash`, `feed_status`, `setup_json`, `headlines[]`, `decision`, `risk_flags[]`, `rationale`, `tokens_in`, `tokens_out`, `latency_ms`, `createdAt` (Timestamp) | Full explainability and replay dataset for LLM veto quality review. |
+| `positions/{symbol}` | `status` (`OPEN` \| `FLAT`), `strategy_name`, `qty`, `entry_price`, `entry_at` (Timestamp), `smart_order_id`, `stop_price`, `initial_stop_price`, `cooldown_until_candle_at` (Timestamp), `revision`, `updatedAt` | Flat, bounded current position state per watchlist symbol (also backs `PaperAdapter` in Shadow Mode). |
+| `positions/{symbol}/events/{event_id}` | `event_type` (`ENTRY_OPENED` \| `STOP_RATCHETED` \| `EXIT_TREND` \| `EXIT_STOP_TRIGGERED` \| `EXIT_FLATTEN` \| `PARTIAL_FILL_DUST`), `strategy_name`, `exit_reason`, `qty`, `price`, `fee_usdt`, `realized_pnl_usdt`, `smart_order_id`, `client_order_id`, `createdAt` (Timestamp) | Append-only historical ledger of all trade lifecycles and position mutations (never overwrites history when a symbol re-enters). |
+| `cycles/{cycle_id}` | `strategy_name`, `candle_close_at` (Timestamp), `equity_usdt`, `signals[]`, `actions[]`, `errors[]`, `duration_ms`, `createdAt` (Timestamp) | Audit log of every 4-hour evaluation run. |
+| `llm_decisions/{decision_id}` | `strategy_name`, `symbol`, `model_id`, `prompt_hash`, `feed_status`, `setup_json`, `headlines[]`, `decision`, `risk_flags[]`, `rationale`, `tokens_in`, `tokens_out`, `latency_ms`, `createdAt` (Timestamp) | Full explainability and counterfactual replay dataset for LLM veto quality review. |
 | `cashflows/{tx_id}` | `type` (`DEPOSIT` \| `WITHDRAWAL`), `asset`, `amount`, `usdt_value`, `exchange_completed_at` (Timestamp), `processedAt` (Timestamp) | Idempotent ledger preventing duplicate HWM adjustments from `GET /wallets/activity`. |
 
 ---
@@ -342,7 +353,7 @@ A single HTTPS Cloud Run function serves as the Telegram Bot webhook.
 
 | Command | Behavior |
 | --- | --- |
-| `/status` | Returns mode (`SHADOW`/`CANARY`/`LIVE`), paused/halted state and halt reason, live equity, free `USDT`, drawdown vs. HWM, and open positions with active stop prices and cooldowns. |
+| `/status` | Returns mode (`SHADOW`/`CANARY`/`LIVE`), `active_strategy`, paused/halted state and halt reason, live equity, free `USDT`, drawdown vs. HWM, and open positions with active stop prices and cooldowns. |
 | `/pause` | Transactionally sets `paused = true` in `config/runtime` (blocks new entries; leaves open positions and Smart Orders active). |
 | `/resume` | If paused or halted due to an operational/API error, verifies zero unresolved reconciliation mismatches and clears `paused`/`halted` while keeping `hwm_usdt` and `daily_baseline_usdt` intact. If halted due to a daily-loss or max-drawdown breach (`halt_type == "FINANCIAL"`), issues a 60-second confirmation nonce and requires `/resume confirm <nonce>`, which re-anchors `hwm_usdt` and `daily_baseline_usdt` to current reconciled equity, clears `halted`, and records an operator override audit entry. |
 | `/sync` | Triggers an immediate out-of-cycle balance, Smart Order, and `GET /wallets/activity` reconciliation (useful right after a manual Poloniex withdrawal or deposit). |
@@ -385,25 +396,31 @@ Hidden GCP charges on small Blaze projects typically come from container image a
 
 Development and deployment proceed in strict milestones: **Stage 1 is built and validated completely before Stage 2 is built.** Promotion between live runtime stages requires explicit manual edits to `config/runtime` in Firestore and passing all exit criteria.
 
-### Stage 1: Core Engine & Deterministic Historical Backtest (Local)
+### Stage 1: Core Engine, Pluggable Strategies & Audited Historical Validation (Complete)
 
-* **Build Scope:** Scaffold repository (`pyproject.toml` with `uv`, `config/agent_config.toml`, fail-fast `functions/config.py`, `ExchangeAdapter` protocol, public Poloniex market-data client, paginated candle downloader with gitignored `data/candles/` cache, pure-Python `Decimal` `strategy.py` and `risk.py` including `reentry_cooldown_bars` and breakout ranking, backtest runner, unit tests, and `README.md`).
-* **Validation Scope:** Download 2+ years of Poloniex 4-hour OHLCV history (`GET /markets/{symbol}/candles`) and live `/markets` rules for `BTC_USDT`, `ETH_USDT`, `SOL_USDT`, and `LINK_USDT`. Run offline simulations using realistic Poloniex spot taker fees and conservative slippage assumptions (for example, 0.15% to 0.25% per leg) with conservative intrabar stop simulation (`open <= stop` fills at `open`, `low <= stop` fills at `stop` minus slippage).
-* **Exit Criteria:**
-  * Complete parameter sensitivity grid and out-of-sample walk-forward validation to lock final Donchian, EMA, ATR multiplier, and `reentry_cooldown_bars` values without overfitting.
-  * Confirm maximum historical drawdown remains tolerable and verify average trade expectancy remains positive after fees and slippage.
-  * Produce a **sub-$500 USDT `minAmount` feasibility report** verifying trade frequency vs. `SKIPPED_BELOW_MIN_NOTIONAL` across all 4 pairs and determining the minimum viable Stage 3 Canary `max_capital_override_usdt`.
-  * Confirm zero `Decimal` precision mismatches against Poloniex `priceScale` and `quantityScale` with passing unit tests.
+* **Build Scope:** Scaffolded repository (`pyproject.toml` with `uv`, `config/agent_config.toml`, fail-fast `functions/config.py`, `ExchangeAdapter` protocol, public `PoloniexSpotAdapter` with `TokenBucketRateLimiter` + `Retry-After`, gap-free paginated candle downloader, pure-Python `Decimal` 5-strategy registry `donchian_ema`, `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, `ichimoku`, `risk.py`, next-bar-open backtest runner, 5-strategy comparison runner, anti-overfitting 70/30 plateau optimizer, 33 unit tests, and `README.md`).
+* **Validation Scope:** Downloaded 4,919 gap-free aligned 4-hour OHLCV bars (`gaps = 0`, `bad_ohlc = 0`) and live `/markets` rules for `BTC_USDT`, `ETH_USDT`, `SOL_USDT`, and `LINK_USDT`. Executed strict next-bar-open simulations (`candles[t+1].open +/- slippage`, 0.20% taker fee + 0.20% slippage per leg, same-bar entry stop checks, fee-inclusive reserve sizing, and net-liquidation end valuation) plus slippage stress tests (`0.1%` to `0.5%`), Equal-Weight Buy & Hold benchmarks, Top-3 trade outlier concentration checks, True Blind Walk-Forward Optimization, and 70/30 Train/Holdout plateau optimization.
+* **Exit Criteria (Recorded in `reports/stage1_summary.md`, `reports/strategy_comparison.md`, and `reports/optimization_report.md`):**
+  * Over the full aligned window (Equal-Weight Buy & Hold `-38.89%`, MaxDD `71.55%`): `donchian_ema` returned `+13.70%` (MaxDD `20.63%`, PF `1.17`; blind walk-forward `-2.42%`), `keltner_breakout` returned `+8.45%` (MaxDD `24.41%`, PF `1.12`), and `supertrend_rsi` returned `+4.58%` (lowest MaxDD `15.35%`, PF `1.12`, 81 trades).
+  * Under the anti-overfitting 70/30 split (untouched Holdout B&H `-33.14%`), `supertrend_rsi` was the only strategy earning a `PASS` verdict (`+2.75%` to `+5.16%` Holdout on Train plateaus; `+7.85%` and `8.3%` MaxDD on current config), while `donchian_ema` (`-0.22%` current config Holdout) and `keltner_breakout` (`-1.68%`) provided defensive capital preservation (`CAUTION`).
+  * Produced sub-$500 USDT `minAmount` feasibility report showing `0` skips across all 4 pairs down to `$50` USDT, setting `$50` as the minimum viable Stage 3 Canary `max_capital_override_usdt`.
+  * Confirmed zero `Decimal` precision mismatches, strict causality, next-bar-open accuracy, and rate-limit compliance (`33` passing unit tests via `uv run pytest`).
 
 ### Stage 2: Firebase Deployment & Shadow Paper Trading (2 to 4 Weeks)
 
-* **Build Scope:** Implement private HMAC-SHA256 `PoloniexSpotAdapter`, `PaperAdapter`, `reconciler.py`, `executor.py`, `AGENTS.md`-compliant transactional Firestore `store.py`, backend-only deny-all `firestore.rules`, keyless RSS + Poloniex status `news_fetcher.py`, Gemini Developer API `veto_gate.py`, `OPS_SECRETS`/`EXCHANGE_SECRETS` loader, and authenticated Telegram webhook (`telegram.py`).
-* **Deployment Scope:** Deploy the full Firebase stack to `europe-west4` in `mode: "SHADOW"`. The agent reads live Poloniex public candles, order books, and `/markets` rules, calls the real keyless news feeds and Gemini Developer API veto gate, and sends real Telegram notifications, while routing all order and Smart Order writes to `PaperAdapter` in Firestore. Private exchange write calls are hard-blocked at the adapter boundary.
+* **Build Scope:**
+  * Extend `config/agent_config.toml` and `functions/config.py` with strictly validated `[llm]`, `[news]`, and `[telegram]` sections (zero hardcoded fallbacks).
+  * Implement private HMAC-SHA256 `PoloniexSpotAdapter`, `PaperAdapter` (using conservative intrabar stop simulation and fee-inclusive reserve sizing matching `run_backtest.py`), `reconciler.py`, and strategy-agnostic `executor.py` wired to `build_strategy(config.strategy)`.
+  * Implement `AGENTS.md`-compliant transactional Firestore `store.py` (recording `strategy_name` on positions, events, cycles, and LLM decisions) and backend-only deny-all `firestore.rules` (authored via the `firestore-rules-author` specialist subagent).
+  * Implement keyless RSS + Poloniex status `news_fetcher.py`, Gemini Developer API `veto_gate.py` (consuming strategy-agnostic `EntryCandidate` JSON), `OPS_SECRETS`/`EXCHANGE_SECRETS` loader, and authenticated Telegram webhook (`telegram.py`).
+  * Enforce `functions/ops/rate_limit.py` (`TokenBucketRateLimiter` + `parse_retry_after`) across all Stage 2 outbound clients (Poloniex private, Gemini API, RSS/status feeds, and Telegram Bot API).
+  * Add Firebase deployment packaging: export production-only `functions/requirements.txt` and bundle `config/agent_config.toml` inside the deployed `functions/` artifact (`firebase.json`).
+* **Deployment Scope:** Confirm active strategy (`donchian_ema` or `supertrend_rsi`) in `config/agent_config.toml`, then deploy the full Firebase stack to `europe-west4` in `mode: "SHADOW"`. The agent reads live Poloniex public candles (`warmup_bars + 2`), order books, and `/markets` rules, calls the real keyless news feeds and Gemini Developer API veto gate, and sends real Telegram notifications, while routing all order and Smart Order writes to `PaperAdapter` in Firestore. Private exchange write calls are hard-blocked at the adapter boundary.
 * **Exit Criteria:**
   * Zero unhandled exceptions or missed 4-hour Cloud Scheduler cycles over 14+ consecutive days.
   * Verified `GET /wallets/activity` HWM reconciliation against a small test deposit/withdrawal on the dedicated Poloniex account.
-  * Verified Telegram `/status`, `/pause`, `/resume` (both normal and financial-halt `/resume confirm <nonce>`), `/sync`, and `/flatten confirm <nonce>` flows end to end.
-  * Review all logged `llm_decisions` documents to confirm zero prompt-injection anomalies, valid JSON adherence, partial/total feed outage behavior, and sensible veto calibration.
+  * Verified Telegram `/status` (displaying `active_strategy`), `/pause`, `/resume` (both normal and financial-halt `/resume confirm <nonce>`), `/sync`, and `/flatten confirm <nonce>` flows end to end.
+  * Review all logged `llm_decisions` documents to confirm zero prompt-injection anomalies, valid JSON adherence, partial/total feed outage behavior, and **quantitative veto calibration** (tracking veto rate and counterfactual PnL of vetoed trades so Gemini does not over-veto major right-tail trend winners).
   * Confirm Firebase billing stays within projected near-zero cost bounds.
 
 ### Stage 3: Micro-Live Canary -> Full Seed Capital

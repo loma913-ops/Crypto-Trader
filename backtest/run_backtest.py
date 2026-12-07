@@ -1,0 +1,727 @@
+"""Deterministic Stage 1 backtest (strict next-bar-open execution), blind walk-forward, and forensic report."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from backtest.fetch_candles import (
+    count_candle_gaps,
+    load_cached_candles,
+    load_cached_market_rules,
+)
+from functions.adapters.base import Candle, MarketRules
+from functions.config import AgentConfig, load_config
+from functions.core.risk import calculate_position_size, evaluate_circuit_breakers, floor_to_scale
+from functions.core.strategies.base import (
+    EntryCandidate,
+    ExitSignal,
+    RatchetSignal,
+    TradingStrategy,
+    rank_entry_candidates,
+)
+from functions.core.strategies.donchian_ema import DonchianEmaStrategy
+from functions.core.strategies.registry import build_strategy
+
+
+@dataclass
+class _SimPosition:
+    symbol: str
+    qty: Decimal
+    entry_price: Decimal
+    entry_fee_usdt: Decimal
+    stop_price: Decimal
+    entry_bar: int
+
+
+@dataclass(frozen=True)
+class SimulatedTrade:
+    """Completed round-trip simulated trade."""
+
+    symbol: str
+    qty: Decimal
+    entry_price: Decimal
+    exit_price: Decimal
+    net_pnl_usdt: Decimal
+    return_pct: Decimal
+    exit_reason: str
+    bars_held: int
+
+
+@dataclass(frozen=True)
+class BuyAndHoldBenchmark:
+    """Equal-weight buy-and-hold benchmark over the exact aligned evaluation window."""
+
+    basket_return_pct: Decimal
+    basket_max_drawdown_pct: Decimal
+    per_symbol_return_pct: dict[str, Decimal]
+    per_symbol_max_drawdown_pct: dict[str, Decimal]
+
+
+@dataclass(frozen=True)
+class BacktestSummary:
+    """Aggregate performance, sizing, outlier, and circuit-breaker diagnostics."""
+
+    strategy_name: str
+    initial_capital_usdt: Decimal
+    final_equity_usdt: Decimal
+    total_return_pct: Decimal
+    cagr_pct: Decimal
+    max_drawdown_pct: Decimal
+    calmar_ratio: Decimal
+    trade_count: int
+    win_rate_pct: Decimal
+    profit_factor: Decimal
+    expectancy_usdt: Decimal
+    closed_pnl_usdt: Decimal
+    top3_trades_pnl_usdt: Decimal
+    pnl_excl_top3_usdt: Decimal
+    daily_halt_breaches: int
+    drawdown_halt_breaches: int
+    open_positions_at_end: int
+    candle_gaps_detected: int
+    skipped_min_notional: dict[str, int]
+    skipped_insufficient_reserve: int
+    trades_by_symbol: dict[str, int]
+    bars_evaluated: int
+
+
+def align_candles(
+    candles_by_symbol: dict[str, list[Candle]],
+) -> tuple[list[int], dict[str, dict[int, int]]]:
+    """Compute common sorted timestamps and index maps across all watchlist symbols."""
+    timestamp_sets = [{c.open_time_ms for c in series} for series in candles_by_symbol.values()]
+    common_timestamps = sorted(set.intersection(*timestamp_sets))
+    index_by_symbol: dict[str, dict[int, int]] = {}
+    for sym, series in candles_by_symbol.items():
+        ts_to_idx = {c.open_time_ms: idx for idx, c in enumerate(series)}
+        index_by_symbol[sym] = {ts: ts_to_idx[ts] for ts in common_timestamps}
+    return common_timestamps, index_by_symbol
+
+
+def compute_buy_and_hold_benchmark(
+    *,
+    candles_by_symbol: dict[str, list[Candle]],
+    watchlist: tuple[str, ...],
+    start_bar_offset: int,
+    end_bar_offset: int | None = None,
+) -> BuyAndHoldBenchmark:
+    """Compute equal-weight and per-symbol buy-and-hold return and MaxDD over the exact window."""
+    common_ts, index_by_sym = align_candles(candles_by_symbol)
+    stop_idx = len(common_ts) if end_bar_offset is None else min(len(common_ts), end_bar_offset)
+    if start_bar_offset >= stop_idx:
+        raise ValueError("Invalid window for buy-and-hold benchmark.")
+
+    start_ts = common_ts[start_bar_offset]
+    end_ts = common_ts[stop_idx - 1]
+    per_sym_ret: dict[str, Decimal] = {}
+    per_sym_dd: dict[str, Decimal] = {}
+    start_prices: dict[str, Decimal] = {}
+
+    for sym in watchlist:
+        s_price = candles_by_symbol[sym][index_by_sym[sym][start_ts]].open
+        e_price = candles_by_symbol[sym][index_by_sym[sym][end_ts]].close
+        start_prices[sym] = s_price
+        per_sym_ret[sym] = ((e_price - s_price) / s_price) * Decimal("100")
+
+        peak = Decimal("0")
+        mdd = Decimal("0")
+        for step in range(start_bar_offset, stop_idx):
+            c_price = candles_by_symbol[sym][index_by_sym[sym][common_ts[step]]].close
+            if c_price > peak:
+                peak = c_price
+            if peak > Decimal("0"):
+                dd = ((peak - c_price) / peak) * Decimal("100")
+                if dd > mdd:
+                    mdd = dd
+        per_sym_dd[sym] = mdd
+
+    weight = Decimal("1") / Decimal(len(watchlist))
+    basket_peak = Decimal("0")
+    basket_mdd = Decimal("0")
+    basket_val = Decimal("1")
+    for step in range(start_bar_offset, stop_idx):
+        ts = common_ts[step]
+        basket_val = sum(
+            (
+                weight * (candles_by_symbol[sym][index_by_sym[sym][ts]].close / start_prices[sym])
+                for sym in watchlist
+            ),
+            Decimal("0"),
+        )
+        if basket_val > basket_peak:
+            basket_peak = basket_val
+        if basket_peak > Decimal("0"):
+            dd = ((basket_peak - basket_val) / basket_peak) * Decimal("100")
+            if dd > basket_mdd:
+                basket_mdd = dd
+
+    basket_ret = (basket_val - Decimal("1")) * Decimal("100")
+    return BuyAndHoldBenchmark(
+        basket_return_pct=basket_ret,
+        basket_max_drawdown_pct=basket_mdd,
+        per_symbol_return_pct=per_sym_ret,
+        per_symbol_max_drawdown_pct=per_sym_dd,
+    )
+
+
+def run_simulation(
+    *,
+    config: AgentConfig,
+    strategy: TradingStrategy,
+    candles_by_symbol: dict[str, list[Candle]],
+    market_rules: dict[str, MarketRules],
+    initial_capital_usdt: Decimal,
+    start_bar_offset: int = 0,
+    end_bar_offset: int | None = None,
+) -> BacktestSummary:
+    """Run strictly causal next-bar-open portfolio simulation for any TradingStrategy."""
+    watchlist = config.exchange.watchlist
+    common_ts, index_by_sym = align_candles(candles_by_symbol)
+    if not common_ts:
+        raise ValueError("No overlapping candle timestamps found across watchlist.")
+
+    candle_gaps = max(
+        count_candle_gaps(candles_by_symbol[sym], config.exchange.candle_interval_seconds)
+        for sym in watchlist
+    )
+
+    prepared_by_sym = {sym: strategy.prepare(candles_by_symbol[sym]) for sym in watchlist}
+
+    stop_idx = len(common_ts) if end_bar_offset is None else min(len(common_ts), end_bar_offset)
+    effective_start = max(start_bar_offset, strategy.warmup_bars)
+    if effective_start >= stop_idx:
+        raise ValueError(
+            f"Insufficient bars for {strategy.name}: start={effective_start} >= stop={stop_idx}"
+        )
+
+    free_usdt = initial_capital_usdt
+    positions: dict[str, _SimPosition] = {}
+    cooldown_until: dict[str, int] = {sym: 0 for sym in watchlist}
+    pending_exits: dict[str, str] = {}
+    pending_entries: list[EntryCandidate] = []
+    trades: list[SimulatedTrade] = []
+    skipped_min_notional: dict[str, int] = {sym: 0 for sym in watchlist}
+    skipped_reserve = 0
+    trades_by_symbol: dict[str, int] = {sym: 0 for sym in watchlist}
+
+    hwm = initial_capital_usdt
+    max_drawdown = Decimal("0")
+    fee_rate = config.backtest.taker_fee_pct
+    slip_rate = config.backtest.slippage_pct
+    cooldown_bars = strategy.common_config.reentry_cooldown_bars
+
+    # Diagnostic tracking for live circuit breaker breach counts (simulation remains unhalted)
+    daily_baseline = initial_capital_usdt
+    last_utc_day: int | None = None
+    daily_halt_breaches = 0
+    drawdown_halt_breaches = 0
+    in_daily_breach = False
+    in_dd_breach = False
+
+    for pos_step in range(effective_start, stop_idx):
+        ts = common_ts[pos_step]
+
+        # A. Execute trend exits queued from the prior closed bar at THIS bar's open (next-bar-open)
+        exited_this_bar: set[str] = set()
+        for sym, exit_reason in list(pending_exits.items()):
+            if sym not in positions:
+                continue
+            pos = positions.pop(sym)
+            candle = candles_by_symbol[sym][index_by_sym[sym][ts]]
+            exit_fill_price = candle.open * (Decimal("1") - slip_rate)
+            gross_proceeds = pos.qty * exit_fill_price
+            exit_fee = gross_proceeds * fee_rate
+            net_proceeds = gross_proceeds - exit_fee
+            free_usdt += net_proceeds
+
+            cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+            net_pnl = net_proceeds - cost_basis
+            ret_pct = (net_pnl / cost_basis) * Decimal("100") if cost_basis > 0 else Decimal("0")
+            trades.append(
+                SimulatedTrade(
+                    symbol=sym,
+                    qty=pos.qty,
+                    entry_price=pos.entry_price,
+                    exit_price=exit_fill_price,
+                    net_pnl_usdt=net_pnl,
+                    return_pct=ret_pct,
+                    exit_reason=exit_reason,
+                    bars_held=pos_step - pos.entry_bar,
+                )
+            )
+            trades_by_symbol[sym] += 1
+            exited_this_bar.add(sym)
+        pending_exits.clear()
+
+        # B. Execute entry candidates queued from the prior closed bar at THIS bar's open
+        open_equity = free_usdt
+        for sym, pos in positions.items():
+            open_equity += pos.qty * candles_by_symbol[sym][index_by_sym[sym][ts]].open
+
+        min_reserve_usdt = open_equity * config.risk.min_quote_reserve_pct
+        for cand in pending_entries:
+            sym = cand.symbol
+            if sym in positions or sym in exited_this_bar:
+                continue
+            rules = market_rules[sym]
+            candle = candles_by_symbol[sym][index_by_sym[sym][ts]]
+            entry_fill_price = candle.open * (Decimal("1") + slip_rate)
+            # Re-anchor stop distance relative to actual open fill if open gapped down/up
+            floored_stop = floor_to_scale(cand.initial_stop_price, rules.price_scale)
+            if floored_stop <= Decimal("0") or floored_stop >= entry_fill_price:
+                continue
+
+            # Ensure deployable quote leaves room for BOTH reserve and entry taker fee
+            effective_free_for_sizing = free_usdt - (
+                max(Decimal("0"), free_usdt - min_reserve_usdt) * (fee_rate / (Decimal("1") + fee_rate))
+            )
+            sizing = calculate_position_size(
+                effective_equity_usdt=open_equity,
+                free_quote_usdt=effective_free_for_sizing,
+                entry_price=entry_fill_price,
+                stop_price=floored_stop,
+                market_rules=rules,
+                risk_cfg=config.risk,
+            )
+            if not sizing.approved:
+                if sizing.reason == "SKIPPED_BELOW_MIN_NOTIONAL":
+                    skipped_min_notional[sym] += 1
+                elif sizing.reason == "INSUFFICIENT_RESERVE":
+                    skipped_reserve += 1
+                continue
+
+            entry_notional = sizing.quantity * entry_fill_price
+            entry_fee = entry_notional * fee_rate
+            total_cost = entry_notional + entry_fee
+            if (free_usdt - total_cost) < Decimal("0"):
+                skipped_reserve += 1
+                continue
+
+            free_usdt -= total_cost
+            positions[sym] = _SimPosition(
+                symbol=sym,
+                qty=sizing.quantity,
+                entry_price=entry_fill_price,
+                entry_fee_usdt=entry_fee,
+                stop_price=floored_stop,
+                entry_bar=pos_step,
+            )
+        pending_entries.clear()
+
+        # C. Intrabar protective STOP checks on THIS bar (including same-bar whipsaw on fresh entries)
+        for sym in list(positions.keys()):
+            pos = positions[sym]
+            candle = candles_by_symbol[sym][index_by_sym[sym][ts]]
+
+            exit_fill_price: Decimal | None = None
+            if candle.open <= pos.stop_price:
+                exit_fill_price = candle.open * (Decimal("1") - slip_rate)
+            elif candle.low <= pos.stop_price:
+                exit_fill_price = pos.stop_price * (Decimal("1") - slip_rate)
+
+            if exit_fill_price is not None:
+                gross_proceeds = pos.qty * exit_fill_price
+                exit_fee = gross_proceeds * fee_rate
+                net_proceeds = gross_proceeds - exit_fee
+                free_usdt += net_proceeds
+
+                cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+                net_pnl = net_proceeds - cost_basis
+                ret_pct = (net_pnl / cost_basis) * Decimal("100") if cost_basis > 0 else Decimal("0")
+                trades.append(
+                    SimulatedTrade(
+                        symbol=sym,
+                        qty=pos.qty,
+                        entry_price=pos.entry_price,
+                        exit_price=exit_fill_price,
+                        net_pnl_usdt=net_pnl,
+                        return_pct=ret_pct,
+                        exit_reason="STOP_TRIGGERED",
+                        bars_held=pos_step - pos.entry_bar,
+                    )
+                )
+                trades_by_symbol[sym] += 1
+                cooldown_until[sym] = pos_step + cooldown_bars
+                exited_this_bar.add(sym)
+                del positions[sym]
+
+        # D. End-of-bar equity, drawdown, and live circuit-breaker diagnostics
+        equity = free_usdt
+        for sym, pos in positions.items():
+            equity += pos.qty * candles_by_symbol[sym][index_by_sym[sym][ts]].close
+
+        utc_day = ts // 86_400_000
+        if last_utc_day is None or utc_day != last_utc_day:
+            daily_baseline = equity
+            last_utc_day = utc_day
+            in_daily_breach = False
+
+        if equity > hwm:
+            hwm = equity
+            in_dd_breach = False
+        if hwm > Decimal("0"):
+            dd = (hwm - equity) / hwm
+            if dd > max_drawdown:
+                max_drawdown = dd
+
+        cb = evaluate_circuit_breakers(
+            equity_usdt=equity,
+            daily_baseline_usdt=daily_baseline,
+            hwm_usdt=hwm,
+            consecutive_errors=0,
+            risk_cfg=config.risk,
+        )
+        if cb.daily_loss_pct > config.risk.daily_loss_halt_pct and not in_daily_breach:
+            daily_halt_breaches += 1
+            in_daily_breach = True
+        if cb.drawdown_pct > config.risk.max_drawdown_halt_pct and not in_dd_breach:
+            drawdown_halt_breaches += 1
+            in_dd_breach = True
+
+        # E. End-of-bar open position evaluation (exits queued for NEXT bar open; ratchets active for next bar)
+        for sym, pos in positions.items():
+            bar_idx = index_by_sym[sym][ts]
+            rules = market_rules[sym]
+            action = strategy.evaluate_open(
+                symbol=sym,
+                candles=candles_by_symbol[sym],
+                bar_index=bar_idx,
+                prepared=prepared_by_sym[sym],
+                current_stop_price=pos.stop_price,
+                tick_size=rules.tick_size,
+            )
+            if isinstance(action, ExitSignal):
+                pending_exits[sym] = action.reason
+            elif isinstance(action, RatchetSignal):
+                pos.stop_price = floor_to_scale(action.new_stop_price, rules.price_scale)
+
+        # F. End-of-bar entry evaluation (queued for NEXT bar open)
+        candidates: list[EntryCandidate] = []
+        for sym in watchlist:
+            if sym in positions or sym in exited_this_bar:
+                continue
+            bar_idx = index_by_sym[sym][ts]
+            cooldown_rem = max(0, cooldown_until[sym] - pos_step)
+            cand = strategy.evaluate_entry(
+                symbol=sym,
+                candles=candles_by_symbol[sym],
+                bar_index=bar_idx,
+                prepared=prepared_by_sym[sym],
+                has_open_position=False,
+                cooldown_remaining_bars=cooldown_rem,
+            )
+            if cand is not None:
+                candidates.append(cand)
+
+        pending_entries = rank_entry_candidates(candidates, watchlist)
+
+    # Final net-liquidation equity (deduct exit slippage and taker fee on any still-open positions)
+    last_ts = common_ts[stop_idx - 1]
+    final_equity = free_usdt
+    for sym, pos in positions.items():
+        bar_idx = index_by_sym[sym][last_ts]
+        liq_price = candles_by_symbol[sym][bar_idx].close * (Decimal("1") - slip_rate)
+        final_equity += (pos.qty * liq_price) * (Decimal("1") - fee_rate)
+
+    bars_evaluated = stop_idx - effective_start
+    total_return_pct = ((final_equity - initial_capital_usdt) / initial_capital_usdt) * Decimal("100")
+
+    years = (bars_evaluated * config.exchange.candle_interval_seconds) / (365.25 * 86_400)
+    if years > 0 and final_equity > Decimal("0"):
+        cagr_float = (float(final_equity / initial_capital_usdt) ** (1.0 / years) - 1.0) * 100.0
+        cagr_pct = Decimal(f"{cagr_float:.4f}")
+    else:
+        cagr_pct = Decimal("0")
+
+    max_dd_pct = max_drawdown * Decimal("100")
+    calmar_ratio = (cagr_pct / max_dd_pct) if max_dd_pct > Decimal("0") else Decimal("0")
+
+    trade_count = len(trades)
+    wins = [t for t in trades if t.net_pnl_usdt > 0]
+    losses = [t for t in trades if t.net_pnl_usdt <= 0]
+    win_rate = (Decimal(len(wins)) / Decimal(trade_count) * Decimal("100")) if trade_count else Decimal("0")
+    gross_wins = sum((t.net_pnl_usdt for t in wins), Decimal("0"))
+    gross_losses = abs(sum((t.net_pnl_usdt for t in losses), Decimal("0")))
+    profit_factor = (gross_wins / gross_losses) if gross_losses > 0 else Decimal("999.99")
+    closed_pnl = sum((t.net_pnl_usdt for t in trades), Decimal("0"))
+    expectancy = (closed_pnl / Decimal(trade_count)) if trade_count else Decimal("0")
+
+    sorted_pnls = sorted((t.net_pnl_usdt for t in trades), reverse=True)
+    top3_pnl = sum(sorted_pnls[:3], Decimal("0"))
+    excl_top3 = closed_pnl - top3_pnl
+
+    return BacktestSummary(
+        strategy_name=strategy.name,
+        initial_capital_usdt=initial_capital_usdt,
+        final_equity_usdt=final_equity,
+        total_return_pct=total_return_pct,
+        cagr_pct=cagr_pct,
+        max_drawdown_pct=max_dd_pct,
+        calmar_ratio=calmar_ratio,
+        trade_count=trade_count,
+        win_rate_pct=win_rate,
+        profit_factor=profit_factor,
+        expectancy_usdt=expectancy,
+        closed_pnl_usdt=closed_pnl,
+        top3_trades_pnl_usdt=top3_pnl,
+        pnl_excl_top3_usdt=excl_top3,
+        daily_halt_breaches=daily_halt_breaches,
+        drawdown_halt_breaches=drawdown_halt_breaches,
+        open_positions_at_end=len(positions),
+        candle_gaps_detected=candle_gaps,
+        skipped_min_notional=skipped_min_notional,
+        skipped_insufficient_reserve=skipped_reserve,
+        trades_by_symbol=trades_by_symbol,
+        bars_evaluated=bars_evaluated,
+    )
+
+
+def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
+    """Execute Stage 1 validation report for the active strategy configured in agent_config.toml."""
+    cfg = config or load_config()
+    active_strategy = build_strategy(cfg.strategy)
+    market_rules = load_cached_market_rules(cfg.backtest.candles_dir)
+    candles_by_symbol = {
+        sym: load_cached_candles(cfg.backtest.candles_dir, sym, cfg.exchange.candle_interval)
+        for sym in cfg.exchange.watchlist
+    }
+    common_ts, _ = align_candles(candles_by_symbol)
+    start_dt = datetime.fromtimestamp(common_ts[active_strategy.warmup_bars] / 1000, tz=timezone.utc).strftime(
+        "%Y-%m-%d %H:%M UTC"
+    )
+    end_dt = datetime.fromtimestamp(common_ts[-1] / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    generated_at = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    baseline = run_simulation(
+        config=cfg,
+        strategy=active_strategy,
+        candles_by_symbol=candles_by_symbol,
+        market_rules=market_rules,
+        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+    )
+    bh = compute_buy_and_hold_benchmark(
+        candles_by_symbol=candles_by_symbol,
+        watchlist=cfg.exchange.watchlist,
+        start_bar_offset=active_strategy.warmup_bars,
+    )
+
+    lines: list[str] = [
+        "# Stage 1 Validation & Feasibility Summary",
+        "",
+        f"- **Generated:** {generated_at}",
+        f"- **Active Strategy:** `{active_strategy.name}`",
+        f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation",
+        f"- **Data Window:** {start_dt} to {end_dt} ({baseline.bars_evaluated} evaluated 4h bars; gaps detected: `{baseline.candle_gaps_detected}`)",
+        f"- **Watchlist:** {', '.join(cfg.exchange.watchlist)}",
+        f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
+        f"- **Shared Stop/Cooldown Config:** ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars",
+        f"- **Active Risk Config:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`",
+        "",
+        "## 1. Live Poloniex Market Rules & Buy-and-Hold Benchmark",
+        "",
+        "| Symbol | State | Price Scale | Quantity Scale | Min Amount | Window B&H Return | Window B&H MaxDD |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+
+    for sym in cfg.exchange.watchlist:
+        r = market_rules[sym]
+        lines.append(
+            f"| `{sym}` | {r.state} | {r.price_scale} | {r.quantity_scale} | "
+            f"{r.min_amount} {r.quote_asset} | {bh.per_symbol_return_pct[sym]:+.2f}% | "
+            f"{bh.per_symbol_max_drawdown_pct[sym]:.2f}% |"
+        )
+    lines.append(
+        f"| **Equal-Weight Basket** | N/A | N/A | N/A | N/A | "
+        f"**{bh.basket_return_pct:+.2f}%** | **{bh.basket_max_drawdown_pct:.2f}%** |"
+    )
+
+    print(
+        f"[{active_strategy.name}] NextBarOpen Capital: ${baseline.initial_capital_usdt:.2f} -> "
+        f"${baseline.final_equity_usdt:.2f} ({baseline.total_return_pct:+.2f}%, B&H {bh.basket_return_pct:+.2f}%), "
+        f"MaxDD: {baseline.max_drawdown_pct:.2f}%, Trades: {baseline.trade_count}, PF: {baseline.profit_factor:.2f}, "
+        f"ExclTop3: ${baseline.pnl_excl_top3_usdt:+.2f}, Gaps: {baseline.candle_gaps_detected}"
+    )
+
+    lines.extend([
+        "",
+        "## 2. Baseline Backtest (Sub-$500 Seed)",
+        "",
+        "| Metric | Value |",
+        "| --- | --- |",
+        f"| Initial Capital | ${baseline.initial_capital_usdt:.2f} |",
+        f"| Final Net-Liquidation Equity | ${baseline.final_equity_usdt:.2f} |",
+        f"| Total Return | {baseline.total_return_pct:+.2f}% (vs. Equal-Weight B&H {bh.basket_return_pct:+.2f}%) |",
+        f"| CAGR | {baseline.cagr_pct:+.2f}% |",
+        f"| Max Drawdown | {baseline.max_drawdown_pct:.2f}% (vs. Equal-Weight B&H {bh.basket_max_drawdown_pct:.2f}%) |",
+        f"| Calmar Ratio | {baseline.calmar_ratio:.2f} |",
+        f"| Total Closed Trades | {baseline.trade_count} (Open at end: {baseline.open_positions_at_end}) |",
+        f"| Win Rate | {baseline.win_rate_pct:.1f}% |",
+        f"| Profit Factor | {baseline.profit_factor:.2f} |",
+        f"| Expectancy | ${baseline.expectancy_usdt:+.2f} / trade |",
+        f"| Closed PnL / Top-3 Trades / Excl. Top-3 | ${baseline.closed_pnl_usdt:+.2f} / ${baseline.top3_trades_pnl_usdt:+.2f} / ${baseline.pnl_excl_top3_usdt:+.2f} |",
+        f"| Live Circuit-Breaker Breaches (Daily 5% / DD 15%) | {baseline.daily_halt_breaches} / {baseline.drawdown_halt_breaches} |",
+        f"| Trades by Symbol | {baseline.trades_by_symbol} |",
+        f"| Skipped (< minAmount) | {baseline.skipped_min_notional} |",
+        f"| Skipped (Reserve) | {baseline.skipped_insufficient_reserve} |",
+    ])
+
+    if active_strategy.name == "donchian_ema":
+        grid_results: list[tuple[str, BacktestSummary]] = []
+        for ent in cfg.backtest.sensitivity_entry_lookbacks:
+            for ext in cfg.backtest.sensitivity_exit_lookbacks:
+                if ext >= ent:
+                    continue
+                for mult in cfg.backtest.sensitivity_atr_multipliers:
+                    for cd in cfg.backtest.sensitivity_cooldown_bars:
+                        d_cfg = replace(
+                            cfg.strategy.donchian_ema,
+                            donchian_entry_lookback=ent,
+                            donchian_exit_lookback=ext,
+                        )
+                        c_cfg = replace(
+                            cfg.strategy.common,
+                            atr_stop_multiplier=mult,
+                            reentry_cooldown_bars=cd,
+                        )
+                        res = run_simulation(
+                            config=cfg,
+                            strategy=DonchianEmaStrategy(d_cfg, c_cfg),
+                            candles_by_symbol=candles_by_symbol,
+                            market_rules=market_rules,
+                            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                        )
+                        grid_results.append((f"ent={ent}, ext={ext}, atr={mult}, cd={cd}", res))
+
+        positive_runs = sum(1 for _, r in grid_results if r.total_return_pct > 0)
+        top_5 = sorted(grid_results, key=lambda x: x[1].total_return_pct, reverse=True)[:5]
+        lines.extend([
+            "",
+            f"## 3. Parameter Sensitivity Grid (In-Sample Diagnostics: Top 5 of {len(grid_results)}, {positive_runs} Profitable)",
+            "",
+            "| Parameters | Return | Max Drawdown | Trades | Win Rate | Profit Factor |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ])
+        for label, r in top_5:
+            lines.append(
+                f"| `{label}` | {r.total_return_pct:+.2f}% | {r.max_drawdown_pct:.2f}% | "
+                f"{r.trade_count} | {r.win_rate_pct:.1f}% | {r.profit_factor:.2f} |"
+            )
+
+        # True blind walk-forward optimization (optimize strictly on prior train window -> test blindly on unseen window)
+        lines.extend([
+            "",
+            "## 4. True Blind Walk-Forward Optimization (Train -> Unseen Test)",
+            "",
+            "| Fold | Unseen Test Period (UTC) | Train-Selected Params | Train Return | Blind OOS Return | Blind OOS MaxDD | Trades | PF |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ])
+        cursor = active_strategy.warmup_bars + cfg.backtest.walk_forward_train_bars
+        fold = 1
+        blind_compounded = Decimal("1")
+        while cursor + cfg.backtest.walk_forward_test_bars <= len(common_ts):
+            fold_end = cursor + cfg.backtest.walk_forward_test_bars
+            best_train_ret = Decimal("-999999")
+            best_strat: TradingStrategy = active_strategy
+            best_label = ""
+            for ent in cfg.backtest.sensitivity_entry_lookbacks:
+                for ext in cfg.backtest.sensitivity_exit_lookbacks:
+                    if ext >= ent:
+                        continue
+                    for mult in cfg.backtest.sensitivity_atr_multipliers:
+                        for cd in cfg.backtest.sensitivity_cooldown_bars:
+                            d_cfg = replace(
+                                cfg.strategy.donchian_ema,
+                                donchian_entry_lookback=ent,
+                                donchian_exit_lookback=ext,
+                            )
+                            c_cfg = replace(
+                                cfg.strategy.common,
+                                atr_stop_multiplier=mult,
+                                reentry_cooldown_bars=cd,
+                            )
+                            cand_st = DonchianEmaStrategy(d_cfg, c_cfg)
+                            tr = run_simulation(
+                                config=cfg,
+                                strategy=cand_st,
+                                candles_by_symbol=candles_by_symbol,
+                                market_rules=market_rules,
+                                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                                start_bar_offset=cursor - cfg.backtest.walk_forward_train_bars,
+                                end_bar_offset=cursor,
+                            )
+                            if tr.total_return_pct > best_train_ret:
+                                best_train_ret = tr.total_return_pct
+                                best_strat = cand_st
+                                best_label = f"ent={ent}, ext={ext}, atr={mult}, cd={cd}"
+
+            oos = run_simulation(
+                config=cfg,
+                strategy=best_strat,
+                candles_by_symbol=candles_by_symbol,
+                market_rules=market_rules,
+                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                start_bar_offset=cursor,
+                end_bar_offset=fold_end,
+            )
+            blind_compounded *= Decimal("1") + (oos.total_return_pct / Decimal("100"))
+            f_start = datetime.fromtimestamp(common_ts[cursor] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            f_end = datetime.fromtimestamp(common_ts[fold_end - 1] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            lines.append(
+                f"| Fold {fold} | {f_start} to {f_end} | `{best_label}` | {best_train_ret:+.2f}% | "
+                f"{oos.total_return_pct:+.2f}% | {oos.max_drawdown_pct:.2f}% | {oos.trade_count} | {oos.profit_factor:.2f} |"
+            )
+            cursor += cfg.backtest.walk_forward_step_bars
+            fold += 1
+        lines.append("")
+        lines.append(
+            f"**Blind Walk-Forward Compounded OOS Return:** `{(blind_compounded - Decimal('1')) * Decimal('100'):+.2f}%` "
+            "(exposes parameter-selection overfitting risk vs. full-sample grid tuning)."
+        )
+
+    lines.extend([
+        "",
+        "## 5. Sub-$500 `minAmount` & Canary Capital Feasibility",
+        "",
+        "| Capital (USDT) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |",
+        "| --- | --- | --- | --- | --- |",
+    ])
+    min_viable_canary: Decimal | None = None
+    for cap in cfg.backtest.canary_test_capitals_usdt:
+        res = run_simulation(
+            config=cfg,
+            strategy=active_strategy,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            initial_capital_usdt=cap,
+        )
+        total_skipped = sum(res.skipped_min_notional.values())
+        if min_viable_canary is None and res.trade_count >= 5 and total_skipped == 0:
+            min_viable_canary = cap
+        lines.append(
+            f"| ${cap} | {res.trade_count} | {total_skipped} | "
+            f"{res.skipped_min_notional} | {res.total_return_pct:+.2f}% |"
+        )
+
+    lines.append("")
+    if min_viable_canary is not None:
+        lines.append(
+            f"**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdt` "
+            f"(zero `minAmount` skips): `${min_viable_canary}`."
+        )
+    else:
+        lines.append(
+            "**Note:** Some signals were skipped at all tested capitals; review per-symbol `minAmount` skips above."
+        )
+
+    report_file = Path(cfg.backtest.report_path)
+    report_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"Saved Stage 1 summary report -> {report_file}")
+    return report_file
+
+
+if __name__ == "__main__":
+    run_full_stage1_report()

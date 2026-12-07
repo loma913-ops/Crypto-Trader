@@ -8,6 +8,8 @@ Any packages added to the project must be the most recent stable release.
 
 Database CRUD operations must be optimized without compromising performance; this is critical. The number of db operations must be kept as low as possible.
 
+All API rate limits must be respected.
+
 Significant changes (e.g., new features, refactoring, performance updates, etc.) require `README.md` to be updated. If editing "## 1. Key Features" it should have minimal information and only display the features with a brief summary.
 
 The "Table of Contents" in the `README.md` file must stay up to date.

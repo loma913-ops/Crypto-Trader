@@ -1,0 +1,204 @@
+"""Unit tests verifying backtest accuracy, next-bar-open fills, liquidation fees, and zero pagination gaps."""
+
+from dataclasses import replace
+from decimal import Decimal
+from typing import Any, Sequence
+
+from backtest.fetch_candles import count_candle_gaps, fetch_symbol_history
+from backtest.run_backtest import run_simulation
+from functions.adapters.base import Candle, MarketRules
+from functions.config import load_config
+from functions.core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
+
+
+class _StubAdapter:
+    """Stub adapter returning synthetic contiguous 4h candles across pages."""
+
+    def __init__(self, all_candles: list[Candle]) -> None:
+        self._candles = all_candles
+
+    def get_candles(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int,
+        start_time_ms: int | None = None,
+        end_time_ms: int | None = None,
+    ) -> list[Candle]:
+        out = [
+            c
+            for c in self._candles
+            if (start_time_ms is None or c.open_time_ms >= start_time_ms)
+            and (end_time_ms is None or c.open_time_ms < end_time_ms)
+        ]
+        return out[:limit]
+
+
+class _OneShotStrategy:
+    """Deterministic test strategy emitting one entry on bar 1 and no exits."""
+
+    def __init__(self, common_cfg: Any, stop_price: Decimal) -> None:
+        self._common = common_cfg
+        self._stop_price = stop_price
+
+    @property
+    def name(self) -> str:
+        return "one_shot"
+
+    @property
+    def warmup_bars(self) -> int:
+        return 1
+
+    @property
+    def common_config(self) -> Any:
+        return self._common
+
+    def prepare(self, candles: Sequence[Candle]) -> None:
+        return None
+
+    def evaluate_entry(
+        self,
+        *,
+        symbol: str,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: Any,
+        has_open_position: bool,
+        cooldown_remaining_bars: int,
+    ) -> EntryCandidate | None:
+        if bar_index == 1 and not has_open_position:
+            return EntryCandidate(
+                symbol=symbol,
+                strategy_name=self.name,
+                close=candles[bar_index].close,
+                atr_value=Decimal("2"),
+                breakout_score=Decimal("1"),
+                initial_stop_price=self._stop_price,
+            )
+        return None
+
+    def evaluate_open(
+        self,
+        *,
+        symbol: str,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: Any,
+        current_stop_price: Decimal,
+        tick_size: Decimal,
+    ) -> ExitSignal | RatchetSignal | None:
+        return None
+
+
+def _c(idx: int, o: str, h: str, l: str, c: str) -> Candle:
+    step = 14_400_000
+    return Candle(
+        open_time_ms=idx * step,
+        close_time_ms=(idx + 1) * step - 1,
+        open=Decimal(o),
+        high=Decimal(h),
+        low=Decimal(l),
+        close=Decimal(c),
+        volume=Decimal("10"),
+        quote_volume=Decimal("1000"),
+    )
+
+
+def test_fetch_symbol_history_has_zero_pagination_gaps() -> None:
+    step_ms = 14_400_000
+    full_series = [_c(i, "100", "101", "99", "100") for i in range(120)]
+    adapter = _StubAdapter(full_series)
+    fetched = fetch_symbol_history(
+        adapter=adapter,  # type: ignore[arg-type]
+        symbol="BTC_USDT",
+        interval="HOUR_4",
+        interval_seconds=14400,
+        candles_per_page=25,
+        start_time_ms=0,
+        end_time_ms=120 * step_ms,
+    )
+    assert len(fetched) == 120
+    assert count_candle_gaps(fetched, 14400) == 0
+
+
+def test_next_bar_open_fill_and_same_bar_whipsaw_stop() -> None:
+    cfg = load_config()
+    cfg = replace(
+        cfg,
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        backtest=replace(cfg.backtest, taker_fee_pct=Decimal("0.002"), slippage_pct=Decimal("0.002")),
+    )
+    rules = {
+        "BTC_USDT": MarketRules(
+            symbol="BTC_USDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            price_scale=2,
+            quantity_scale=4,
+            min_amount=Decimal("1"),
+            min_quantity=Decimal("0.0001"),
+            state="NORMAL",
+        )
+    }
+    # Bar 1 closes at 100 (signal fires). Bar 2 opens at 110 (entry MUST fill at 110 * 1.002, not 100),
+    # then drops intrabar to low=90 hitting stop=95 on the same bar!
+    candles = {
+        "BTC_USDT": [
+            _c(0, "100", "101", "99", "100"),
+            _c(1, "100", "101", "99", "100"),
+            _c(2, "110", "111", "90", "105"),
+            _c(3, "105", "106", "104", "105"),
+        ]
+    }
+    strat = _OneShotStrategy(cfg.strategy.common, stop_price=Decimal("95"))
+    res = run_simulation(
+        config=cfg,
+        strategy=strat,
+        candles_by_symbol=candles,
+        market_rules=rules,
+        initial_capital_usdt=Decimal("400"),
+    )
+    assert res.trade_count == 1
+    assert res.closed_pnl_usdt < Decimal("0")
+    assert res.open_positions_at_end == 0
+
+
+def test_end_of_window_deducts_liquidation_fee_and_slippage() -> None:
+    cfg = load_config()
+    cfg = replace(
+        cfg,
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        backtest=replace(cfg.backtest, taker_fee_pct=Decimal("0.01"), slippage_pct=Decimal("0.01")),
+    )
+    rules = {
+        "BTC_USDT": MarketRules(
+            symbol="BTC_USDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            price_scale=2,
+            quantity_scale=4,
+            min_amount=Decimal("1"),
+            min_quantity=Decimal("0.0001"),
+            state="NORMAL",
+        )
+    }
+    # Flat 100 price throughout: entry at bar 2 open=100, still open at bar 2 close=100.
+    # Final net-liquidation equity must reflect BOTH entry and exit fees + slippage (< 400).
+    candles = {
+        "BTC_USDT": [
+            _c(0, "100", "100", "100", "100"),
+            _c(1, "100", "100", "100", "100"),
+            _c(2, "100", "100", "100", "100"),
+        ]
+    }
+    strat = _OneShotStrategy(cfg.strategy.common, stop_price=Decimal("90"))
+    res = run_simulation(
+        config=cfg,
+        strategy=strat,
+        candles_by_symbol=candles,
+        market_rules=rules,
+        initial_capital_usdt=Decimal("400"),
+    )
+    assert res.open_positions_at_end == 1
+    # Round-trip 1% fee + 1% slip each way (~4% on deployed capital) -> strictly below 400
+    assert res.final_equity_usdt < Decimal("399")

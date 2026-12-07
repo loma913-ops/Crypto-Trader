@@ -1,17 +1,22 @@
 [project]
 name = "crypto-trader"
 version = "0.1.0"
-description = "Add your description here"
+description = "Autonomous spot crypto trading agent on Poloniex with deterministic risk rails and on-demand LLM veto gate"
 readme = "README.md"
 authors = [
     { name = "David Hartman", email = "lm913@live.com" }
 ]
-requires-python = ">=3.12"
-dependencies = []
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.28.1",
+]
 
-[project.scripts]
-crypto-trader = "crypto_trader:main"
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]
 
-[build-system]
-requires = ["uv_build>=0.13.4,<0.14.0"]
-build-backend = "uv_build"
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,801 @@
+"""Strict TOML configuration loader and validator with zero hardcoded fallbacks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+import os
+from pathlib import Path
+import tomllib
+from typing import Any
+
+
+VALID_ICHIMOKU_EXIT_MODES = frozenset({"kijun_cross", "kumo_break", "tk_cross"})
+VALID_STRATEGIES = frozenset({
+    "donchian_ema",
+    "ichimoku",
+    "keltner_breakout",
+    "supertrend_rsi",
+    "dual_ema_adx",
+})
+
+
+class ConfigError(ValueError):
+    """Raised when configuration is missing, malformed, or fails validation."""
+
+
+@dataclass(frozen=True)
+class ExchangeConfig:
+    """Exchange connectivity and market universe configuration."""
+
+    name: str
+    base_url: str
+    quote_currency: str
+    watchlist: tuple[str, ...]
+    candle_interval: str
+    candle_interval_seconds: int
+    request_timeout_seconds: int
+    max_retries: int
+    retry_backoff_seconds: float
+    max_retry_delay_seconds: float
+    rate_limit_requests_per_second: float
+    rate_limit_burst: int
+    candles_per_page: int
+
+
+@dataclass(frozen=True)
+class StrategyCommonConfig:
+    """Shared ATR stop, ratchet, and stop-out cooldown parameters across strategies."""
+
+    atr_period: int
+    atr_stop_multiplier: Decimal
+    stop_ratchet_min_pct: Decimal
+    stop_ratchet_min_ticks: int
+    reentry_cooldown_bars: int
+
+
+@dataclass(frozen=True)
+class DonchianEmaConfig:
+    """Parameters for the Donchian channel breakout + EMA trend strategy."""
+
+    ema_period: int
+    donchian_entry_lookback: int
+    donchian_exit_lookback: int
+
+
+@dataclass(frozen=True)
+class IchimokuConfig:
+    """Parameters for the Ichimoku Kinko Hyo long-only spot strategy."""
+
+    tenkan_period: int
+    kijun_period: int
+    senkou_b_period: int
+    displacement: int
+    require_bullish_future_kumo: bool
+    require_chikou_above_price: bool
+    exit_mode: str
+
+
+@dataclass(frozen=True)
+class IchimokuPresetConfig:
+    """Named Ichimoku preset evaluated during strategy comparison."""
+
+    label: str
+    params: IchimokuConfig
+
+
+@dataclass(frozen=True)
+class KeltnerBreakoutConfig:
+    """Parameters for the Keltner Channel ATR breakout + macro EMA strategy."""
+
+    trend_ema_period: int
+    channel_ema_period: int
+    channel_atr_period: int
+    upper_atr_multiplier: Decimal
+    exit_atr_multiplier: Decimal
+
+
+@dataclass(frozen=True)
+class SupertrendRsiConfig:
+    """Parameters for the Supertrend + RSI momentum + macro EMA strategy."""
+
+    trend_ema_period: int
+    st_atr_period: int
+    st_multiplier: Decimal
+    rsi_period: int
+    rsi_min: Decimal
+    rsi_max: Decimal
+    require_fresh_flip: bool
+
+
+@dataclass(frozen=True)
+class DualEmaAdxConfig:
+    """Parameters for the Dual EMA crossover + ADX trend-strength strategy."""
+
+    trend_ema_period: int
+    fast_ema_period: int
+    slow_ema_period: int
+    adx_period: int
+    adx_threshold: Decimal
+    require_fresh_signal: bool
+
+
+@dataclass(frozen=True)
+class StrategyConfig:
+    """Top-level pluggable strategy configuration."""
+
+    active_strategy: str
+    common: StrategyCommonConfig
+    donchian_ema: DonchianEmaConfig
+    ichimoku: IchimokuConfig
+    keltner_breakout: KeltnerBreakoutConfig
+    supertrend_rsi: SupertrendRsiConfig
+    dual_ema_adx: DualEmaAdxConfig
+
+
+@dataclass(frozen=True)
+class RiskConfig:
+    """Position sizing, exposure caps, and circuit breaker thresholds."""
+
+    risk_per_trade_pct: Decimal
+    max_asset_notional_pct: Decimal
+    min_quote_reserve_pct: Decimal
+    min_notional_buffer_multiplier: Decimal
+    daily_loss_halt_pct: Decimal
+    max_drawdown_halt_pct: Decimal
+    max_consecutive_errors: int
+
+
+@dataclass(frozen=True)
+class ExecutionConfig:
+    """Order execution, retry, and lease timing parameters."""
+
+    ioc_slippage_cap_pct: Decimal
+    smart_order_retries: int
+    lock_ttl_seconds: int
+    confirm_nonce_ttl_seconds: int
+
+
+@dataclass(frozen=True)
+class BacktestConfig:
+    """Local historical backtest, walk-forward, and feasibility settings."""
+
+    initial_capital_usdt: Decimal
+    taker_fee_pct: Decimal
+    slippage_pct: Decimal
+    history_days: int
+    candles_dir: str
+    report_path: str
+    walk_forward_train_bars: int
+    walk_forward_test_bars: int
+    walk_forward_step_bars: int
+    sensitivity_entry_lookbacks: tuple[int, ...]
+    sensitivity_exit_lookbacks: tuple[int, ...]
+    sensitivity_atr_multipliers: tuple[Decimal, ...]
+    sensitivity_cooldown_bars: tuple[int, ...]
+    canary_test_capitals_usdt: tuple[Decimal, ...]
+
+
+@dataclass(frozen=True)
+class ComparisonConfig:
+    """Side-by-side strategy comparison and decision scorecard weights."""
+
+    strategies: tuple[str, ...]
+    report_path: str
+    stress_slippage_levels: tuple[Decimal, ...]
+    weight_total_return: Decimal
+    weight_calmar: Decimal
+    weight_profit_factor: Decimal
+    weight_oos_avg_return: Decimal
+    weight_oos_positive_ratio: Decimal
+    ichimoku_presets: tuple[IchimokuPresetConfig, ...]
+
+
+@dataclass(frozen=True)
+class DonchianGridConfig:
+    """Coarse parameter grid for Donchian+EMA plateau exploration."""
+
+    ema_periods: tuple[int, ...]
+    entry_lookbacks: tuple[int, ...]
+    exit_lookbacks: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class KeltnerGridConfig:
+    """Coarse parameter grid for Keltner Breakout plateau exploration."""
+
+    trend_ema_periods: tuple[int, ...]
+    channel_ema_periods: tuple[int, ...]
+    upper_atr_multipliers: tuple[Decimal, ...]
+    exit_atr_multipliers: tuple[Decimal, ...]
+
+
+@dataclass(frozen=True)
+class SupertrendRsiGridConfig:
+    """Coarse parameter grid for Supertrend+RSI plateau exploration."""
+
+    trend_ema_periods: tuple[int, ...]
+    st_atr_periods: tuple[int, ...]
+    st_multipliers: tuple[Decimal, ...]
+    rsi_mins: tuple[Decimal, ...]
+    rsi_maxs: tuple[Decimal, ...]
+
+
+@dataclass(frozen=True)
+class DualEmaAdxGridConfig:
+    """Coarse parameter grid for Dual EMA+ADX plateau exploration."""
+
+    trend_ema_periods: tuple[int, ...]
+    fast_ema_periods: tuple[int, ...]
+    slow_ema_periods: tuple[int, ...]
+    adx_thresholds: tuple[Decimal, ...]
+
+
+@dataclass(frozen=True)
+class IchimokuPeriodSet:
+    """Named Ichimoku period tuple tested during plateau exploration."""
+
+    label: str
+    tenkan_period: int
+    kijun_period: int
+    senkou_b_period: int
+    displacement: int
+
+
+@dataclass(frozen=True)
+class IchimokuGridConfig:
+    """Coarse parameter grid for Ichimoku plateau exploration."""
+
+    period_sets: tuple[IchimokuPeriodSet, ...]
+    require_bullish_future_kumo: tuple[bool, ...]
+    require_chikou_above_price: tuple[bool, ...]
+    exit_modes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OptimizerConfig:
+    """Anti-overfitting Train/Holdout plateau explorer settings and coarse grids."""
+
+    strategies: tuple[str, ...]
+    report_path: str
+    train_ratio: Decimal
+    min_train_trades: int
+    max_train_drawdown_pct: Decimal
+    min_neighbor_profitable_ratio: Decimal
+    top_candidates_to_show: int
+    donchian_ema: DonchianGridConfig
+    keltner_breakout: KeltnerGridConfig
+    supertrend_rsi: SupertrendRsiGridConfig
+    dual_ema_adx: DualEmaAdxGridConfig
+    ichimoku: IchimokuGridConfig
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    """Top-level validated configuration container."""
+
+    exchange: ExchangeConfig
+    strategy: StrategyConfig
+    risk: RiskConfig
+    execution: ExecutionConfig
+    backtest: BacktestConfig
+    comparison: ComparisonConfig
+    optimizer: OptimizerConfig
+
+
+def _require_section(raw: dict[str, Any], section: str) -> dict[str, Any]:
+    if section not in raw or not isinstance(raw[section], dict):
+        raise ConfigError(f"Missing or invalid config section: [{section}]")
+    return raw[section]
+
+
+def _require_key(table: dict[str, Any], section: str, key: str) -> Any:
+    if key not in table:
+        raise ConfigError(f"Missing required config key: {section}.{key}")
+    return table[key]
+
+
+def _req_str(table: dict[str, Any], section: str, key: str) -> str:
+    val = _require_key(table, section, key)
+    if not isinstance(val, str) or not val.strip():
+        raise ConfigError(f"Config key {section}.{key} must be a non-empty string")
+    return val.strip()
+
+
+def _req_bool(table: dict[str, Any], section: str, key: str) -> bool:
+    val = _require_key(table, section, key)
+    if not isinstance(val, bool):
+        raise ConfigError(f"Config key {section}.{key} must be a boolean")
+    return val
+
+
+def _req_int(
+    table: dict[str, Any],
+    section: str,
+    key: str,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> int:
+    val = _require_key(table, section, key)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ConfigError(f"Config key {section}.{key} must be an integer")
+    if min_val is not None and val < min_val:
+        raise ConfigError(f"Config key {section}.{key} must be >= {min_val}, got {val}")
+    if max_val is not None and val > max_val:
+        raise ConfigError(f"Config key {section}.{key} must be <= {max_val}, got {val}")
+    return val
+
+
+def _req_float(
+    table: dict[str, Any],
+    section: str,
+    key: str,
+    *,
+    min_val: float | None = None,
+) -> float:
+    val = _require_key(table, section, key)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ConfigError(f"Config key {section}.{key} must be a number")
+    result = float(val)
+    if min_val is not None and result < min_val:
+        raise ConfigError(f"Config key {section}.{key} must be >= {min_val}, got {result}")
+    return result
+
+
+def _parse_decimal(raw_val: Any, label: str) -> Decimal:
+    if isinstance(raw_val, bool) or not isinstance(raw_val, (str, int, float)):
+        raise ConfigError(f"Config key {label} must be a string or number representing Decimal")
+    try:
+        dec = Decimal(str(raw_val))
+    except InvalidOperation as exc:
+        raise ConfigError(f"Config key {label} is not a valid Decimal: {raw_val!r}") from exc
+    if not dec.is_finite():
+        raise ConfigError(f"Config key {label} must be finite, got {raw_val!r}")
+    return dec
+
+
+def _req_decimal(
+    table: dict[str, Any],
+    section: str,
+    key: str,
+    *,
+    gt: Decimal | None = None,
+    ge: Decimal | None = None,
+    lt: Decimal | None = None,
+    le: Decimal | None = None,
+) -> Decimal:
+    dec = _parse_decimal(_require_key(table, section, key), f"{section}.{key}")
+    if gt is not None and not (dec > gt):
+        raise ConfigError(f"Config key {section}.{key} must be > {gt}, got {dec}")
+    if ge is not None and not (dec >= ge):
+        raise ConfigError(f"Config key {section}.{key} must be >= {ge}, got {dec}")
+    if lt is not None and not (dec < lt):
+        raise ConfigError(f"Config key {section}.{key} must be < {lt}, got {dec}")
+    if le is not None and not (dec <= le):
+        raise ConfigError(f"Config key {section}.{key} must be <= {le}, got {dec}")
+    return dec
+
+
+def _req_str_list(table: dict[str, Any], section: str, key: str) -> tuple[str, ...]:
+    val = _require_key(table, section, key)
+    if not isinstance(val, list) or not val:
+        raise ConfigError(f"Config key {section}.{key} must be a non-empty list of strings")
+    items: list[str] = []
+    for item in val:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(f"Config key {section}.{key} must contain only non-empty strings")
+        items.append(item.strip())
+    return tuple(items)
+
+
+def _req_int_list(table: dict[str, Any], section: str, key: str, *, min_val: int = 0) -> tuple[int, ...]:
+    val = _require_key(table, section, key)
+    if not isinstance(val, list) or not val:
+        raise ConfigError(f"Config key {section}.{key} must be a non-empty list of integers")
+    items: list[int] = []
+    for item in val:
+        if isinstance(item, bool) or not isinstance(item, int) or item < min_val:
+            raise ConfigError(f"Config key {section}.{key} elements must be integers >= {min_val}")
+        items.append(item)
+    return tuple(items)
+
+
+def _req_decimal_list(
+    table: dict[str, Any],
+    section: str,
+    key: str,
+    *,
+    gt: Decimal | None = Decimal("0"),
+    ge: Decimal | None = None,
+) -> tuple[Decimal, ...]:
+    val = _require_key(table, section, key)
+    if not isinstance(val, list) or not val:
+        raise ConfigError(f"Config key {section}.{key} must be a non-empty list of Decimals")
+    items: list[Decimal] = []
+    for idx, item in enumerate(val):
+        dec = _parse_decimal(item, f"{section}.{key}[{idx}]")
+        if gt is not None and not (dec > gt):
+            raise ConfigError(f"Config key {section}.{key}[{idx}] must be > {gt}, got {dec}")
+        if ge is not None and not (dec >= ge):
+            raise ConfigError(f"Config key {section}.{key}[{idx}] must be >= {ge}, got {dec}")
+        items.append(dec)
+    return tuple(items)
+
+
+def _req_bool_list(table: dict[str, Any], section: str, key: str) -> tuple[bool, ...]:
+    val = _require_key(table, section, key)
+    if not isinstance(val, list) or not val:
+        raise ConfigError(f"Config key {section}.{key} must be a non-empty list of booleans")
+    items: list[bool] = []
+    for item in val:
+        if not isinstance(item, bool):
+            raise ConfigError(f"Config key {section}.{key} must contain only booleans")
+        items.append(item)
+    return tuple(items)
+
+
+def _parse_ichimoku_config(table: dict[str, Any], section: str) -> IchimokuConfig:
+    tenkan = _req_int(table, section, "tenkan_period", min_val=2)
+    kijun = _req_int(table, section, "kijun_period", min_val=2)
+    senkou_b = _req_int(table, section, "senkou_b_period", min_val=2)
+    displacement = _req_int(table, section, "displacement", min_val=1)
+    if not (tenkan < kijun <= senkou_b):
+        raise ConfigError(
+            f"{section}: require tenkan_period < kijun_period <= senkou_b_period, "
+            f"got {tenkan}/{kijun}/{senkou_b}"
+        )
+    exit_mode = _req_str(table, section, "exit_mode")
+    if exit_mode not in VALID_ICHIMOKU_EXIT_MODES:
+        raise ConfigError(
+            f"{section}.exit_mode must be one of {sorted(VALID_ICHIMOKU_EXIT_MODES)}, got {exit_mode!r}"
+        )
+    return IchimokuConfig(
+        tenkan_period=tenkan,
+        kijun_period=kijun,
+        senkou_b_period=senkou_b,
+        displacement=displacement,
+        require_bullish_future_kumo=_req_bool(table, section, "require_bullish_future_kumo"),
+        require_chikou_above_price=_req_bool(table, section, "require_chikou_above_price"),
+        exit_mode=exit_mode,
+    )
+
+
+def default_config_path() -> Path:
+    """Resolve the config file path from env var or repository config directory."""
+    env_path = os.environ.get("CRYPTO_AGENT_CONFIG_PATH")
+    if env_path:
+        return Path(env_path)
+    return Path(__file__).resolve().parent.parent / "config" / "agent_config.toml"
+
+
+def load_config(config_path: str | Path | None = None) -> AgentConfig:
+    """Load and strictly validate agent configuration from TOML."""
+    path = Path(config_path) if config_path is not None else default_config_path()
+    if not path.is_file():
+        raise ConfigError(f"Configuration file not found: {path}")
+
+    try:
+        with path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"Invalid TOML syntax in {path}: {exc}") from exc
+
+    ex_tbl = _require_section(raw, "exchange")
+    st_tbl = _require_section(raw, "strategy")
+    st_common_tbl = _require_section(st_tbl, "common")
+    st_donchian_tbl = _require_section(st_tbl, "donchian_ema")
+    st_ichimoku_tbl = _require_section(st_tbl, "ichimoku")
+    st_keltner_tbl = _require_section(st_tbl, "keltner_breakout")
+    st_supertrend_tbl = _require_section(st_tbl, "supertrend_rsi")
+    st_dual_ema_tbl = _require_section(st_tbl, "dual_ema_adx")
+    rk_tbl = _require_section(raw, "risk")
+    exec_tbl = _require_section(raw, "execution")
+    bt_tbl = _require_section(raw, "backtest")
+    cmp_tbl = _require_section(raw, "comparison")
+    opt_tbl = _require_section(raw, "optimizer")
+
+    quote_currency = _req_str(ex_tbl, "exchange", "quote_currency")
+    watchlist = _req_str_list(ex_tbl, "exchange", "watchlist")
+    expected_suffix = f"_{quote_currency}"
+    for symbol in watchlist:
+        if not symbol.endswith(expected_suffix):
+            raise ConfigError(
+                f"Watchlist symbol {symbol!r} must end with {expected_suffix!r}"
+            )
+
+    exchange = ExchangeConfig(
+        name=_req_str(ex_tbl, "exchange", "name"),
+        base_url=_req_str(ex_tbl, "exchange", "base_url").rstrip("/"),
+        quote_currency=quote_currency,
+        watchlist=watchlist,
+        candle_interval=_req_str(ex_tbl, "exchange", "candle_interval"),
+        candle_interval_seconds=_req_int(ex_tbl, "exchange", "candle_interval_seconds", min_val=60),
+        request_timeout_seconds=_req_int(ex_tbl, "exchange", "request_timeout_seconds", min_val=1),
+        max_retries=_req_int(ex_tbl, "exchange", "max_retries", min_val=0),
+        retry_backoff_seconds=_req_float(ex_tbl, "exchange", "retry_backoff_seconds", min_val=0.0),
+        max_retry_delay_seconds=_req_float(ex_tbl, "exchange", "max_retry_delay_seconds", min_val=0.0),
+        rate_limit_requests_per_second=_req_float(
+            ex_tbl, "exchange", "rate_limit_requests_per_second", min_val=0.001
+        ),
+        rate_limit_burst=_req_int(ex_tbl, "exchange", "rate_limit_burst", min_val=1),
+        candles_per_page=_req_int(ex_tbl, "exchange", "candles_per_page", min_val=1, max_val=500),
+    )
+
+    active_strategy = _req_str(st_tbl, "strategy", "active_strategy")
+    if active_strategy not in VALID_STRATEGIES:
+        raise ConfigError(
+            f"strategy.active_strategy must be one of {sorted(VALID_STRATEGIES)}, got {active_strategy!r}"
+        )
+
+    common = StrategyCommonConfig(
+        atr_period=_req_int(st_common_tbl, "strategy.common", "atr_period", min_val=2),
+        atr_stop_multiplier=_req_decimal(st_common_tbl, "strategy.common", "atr_stop_multiplier", gt=Decimal("0")),
+        stop_ratchet_min_pct=_req_decimal(
+            st_common_tbl, "strategy.common", "stop_ratchet_min_pct", ge=Decimal("0"), lt=Decimal("1")
+        ),
+        stop_ratchet_min_ticks=_req_int(st_common_tbl, "strategy.common", "stop_ratchet_min_ticks", min_val=1),
+        reentry_cooldown_bars=_req_int(st_common_tbl, "strategy.common", "reentry_cooldown_bars", min_val=0),
+    )
+
+    donchian_ema = DonchianEmaConfig(
+        ema_period=_req_int(st_donchian_tbl, "strategy.donchian_ema", "ema_period", min_val=2),
+        donchian_entry_lookback=_req_int(
+            st_donchian_tbl, "strategy.donchian_ema", "donchian_entry_lookback", min_val=2
+        ),
+        donchian_exit_lookback=_req_int(
+            st_donchian_tbl, "strategy.donchian_ema", "donchian_exit_lookback", min_val=2
+        ),
+    )
+
+    ichimoku = _parse_ichimoku_config(st_ichimoku_tbl, "strategy.ichimoku")
+
+    keltner_breakout = KeltnerBreakoutConfig(
+        trend_ema_period=_req_int(st_keltner_tbl, "strategy.keltner_breakout", "trend_ema_period", min_val=2),
+        channel_ema_period=_req_int(st_keltner_tbl, "strategy.keltner_breakout", "channel_ema_period", min_val=2),
+        channel_atr_period=_req_int(st_keltner_tbl, "strategy.keltner_breakout", "channel_atr_period", min_val=2),
+        upper_atr_multiplier=_req_decimal(
+            st_keltner_tbl, "strategy.keltner_breakout", "upper_atr_multiplier", gt=Decimal("0")
+        ),
+        exit_atr_multiplier=_req_decimal(
+            st_keltner_tbl, "strategy.keltner_breakout", "exit_atr_multiplier", ge=Decimal("0")
+        ),
+    )
+
+    rsi_min = _req_decimal(
+        st_supertrend_tbl, "strategy.supertrend_rsi", "rsi_min", ge=Decimal("0"), lt=Decimal("100")
+    )
+    rsi_max = _req_decimal(
+        st_supertrend_tbl, "strategy.supertrend_rsi", "rsi_max", gt=Decimal("0"), le=Decimal("100")
+    )
+    if rsi_min >= rsi_max:
+        raise ConfigError(
+            f"strategy.supertrend_rsi: require rsi_min < rsi_max, got {rsi_min} >= {rsi_max}"
+        )
+    supertrend_rsi = SupertrendRsiConfig(
+        trend_ema_period=_req_int(st_supertrend_tbl, "strategy.supertrend_rsi", "trend_ema_period", min_val=2),
+        st_atr_period=_req_int(st_supertrend_tbl, "strategy.supertrend_rsi", "st_atr_period", min_val=2),
+        st_multiplier=_req_decimal(st_supertrend_tbl, "strategy.supertrend_rsi", "st_multiplier", gt=Decimal("0")),
+        rsi_period=_req_int(st_supertrend_tbl, "strategy.supertrend_rsi", "rsi_period", min_val=2),
+        rsi_min=rsi_min,
+        rsi_max=rsi_max,
+        require_fresh_flip=_req_bool(st_supertrend_tbl, "strategy.supertrend_rsi", "require_fresh_flip"),
+    )
+
+    fast_ema_period = _req_int(st_dual_ema_tbl, "strategy.dual_ema_adx", "fast_ema_period", min_val=2)
+    slow_ema_period = _req_int(st_dual_ema_tbl, "strategy.dual_ema_adx", "slow_ema_period", min_val=2)
+    if fast_ema_period >= slow_ema_period:
+        raise ConfigError(
+            f"strategy.dual_ema_adx: require fast_ema_period < slow_ema_period, "
+            f"got {fast_ema_period} >= {slow_ema_period}"
+        )
+    dual_ema_adx = DualEmaAdxConfig(
+        trend_ema_period=_req_int(st_dual_ema_tbl, "strategy.dual_ema_adx", "trend_ema_period", min_val=2),
+        fast_ema_period=fast_ema_period,
+        slow_ema_period=slow_ema_period,
+        adx_period=_req_int(st_dual_ema_tbl, "strategy.dual_ema_adx", "adx_period", min_val=2),
+        adx_threshold=_req_decimal(
+            st_dual_ema_tbl, "strategy.dual_ema_adx", "adx_threshold", gt=Decimal("0"), lt=Decimal("100")
+        ),
+        require_fresh_signal=_req_bool(st_dual_ema_tbl, "strategy.dual_ema_adx", "require_fresh_signal"),
+    )
+
+    strategy = StrategyConfig(
+        active_strategy=active_strategy,
+        common=common,
+        donchian_ema=donchian_ema,
+        ichimoku=ichimoku,
+        keltner_breakout=keltner_breakout,
+        supertrend_rsi=supertrend_rsi,
+        dual_ema_adx=dual_ema_adx,
+    )
+
+    risk = RiskConfig(
+        risk_per_trade_pct=_req_decimal(rk_tbl, "risk", "risk_per_trade_pct", gt=Decimal("0"), lt=Decimal("1")),
+        max_asset_notional_pct=_req_decimal(rk_tbl, "risk", "max_asset_notional_pct", gt=Decimal("0"), le=Decimal("1")),
+        min_quote_reserve_pct=_req_decimal(rk_tbl, "risk", "min_quote_reserve_pct", ge=Decimal("0"), lt=Decimal("1")),
+        min_notional_buffer_multiplier=_req_decimal(rk_tbl, "risk", "min_notional_buffer_multiplier", ge=Decimal("1")),
+        daily_loss_halt_pct=_req_decimal(rk_tbl, "risk", "daily_loss_halt_pct", gt=Decimal("0"), lt=Decimal("1")),
+        max_drawdown_halt_pct=_req_decimal(rk_tbl, "risk", "max_drawdown_halt_pct", gt=Decimal("0"), lt=Decimal("1")),
+        max_consecutive_errors=_req_int(rk_tbl, "risk", "max_consecutive_errors", min_val=1),
+    )
+
+    execution = ExecutionConfig(
+        ioc_slippage_cap_pct=_req_decimal(exec_tbl, "execution", "ioc_slippage_cap_pct", ge=Decimal("0"), lt=Decimal("0.2")),
+        smart_order_retries=_req_int(exec_tbl, "execution", "smart_order_retries", min_val=0),
+        lock_ttl_seconds=_req_int(exec_tbl, "execution", "lock_ttl_seconds", min_val=30),
+        confirm_nonce_ttl_seconds=_req_int(exec_tbl, "execution", "confirm_nonce_ttl_seconds", min_val=10),
+    )
+
+    backtest = BacktestConfig(
+        initial_capital_usdt=_req_decimal(bt_tbl, "backtest", "initial_capital_usdt", gt=Decimal("0")),
+        taker_fee_pct=_req_decimal(bt_tbl, "backtest", "taker_fee_pct", ge=Decimal("0"), lt=Decimal("0.1")),
+        slippage_pct=_req_decimal(bt_tbl, "backtest", "slippage_pct", ge=Decimal("0"), lt=Decimal("0.1")),
+        history_days=_req_int(bt_tbl, "backtest", "history_days", min_val=30),
+        candles_dir=_req_str(bt_tbl, "backtest", "candles_dir"),
+        report_path=_req_str(bt_tbl, "backtest", "report_path"),
+        walk_forward_train_bars=_req_int(bt_tbl, "backtest", "walk_forward_train_bars", min_val=50),
+        walk_forward_test_bars=_req_int(bt_tbl, "backtest", "walk_forward_test_bars", min_val=20),
+        walk_forward_step_bars=_req_int(bt_tbl, "backtest", "walk_forward_step_bars", min_val=10),
+        sensitivity_entry_lookbacks=_req_int_list(bt_tbl, "backtest", "sensitivity_entry_lookbacks", min_val=2),
+        sensitivity_exit_lookbacks=_req_int_list(bt_tbl, "backtest", "sensitivity_exit_lookbacks", min_val=2),
+        sensitivity_atr_multipliers=_req_decimal_list(bt_tbl, "backtest", "sensitivity_atr_multipliers", gt=Decimal("0")),
+        sensitivity_cooldown_bars=_req_int_list(bt_tbl, "backtest", "sensitivity_cooldown_bars", min_val=0),
+        canary_test_capitals_usdt=_req_decimal_list(bt_tbl, "backtest", "canary_test_capitals_usdt", gt=Decimal("0")),
+    )
+
+    cmp_strategies = _req_str_list(cmp_tbl, "comparison", "strategies")
+    for strat_name in cmp_strategies:
+        if strat_name not in VALID_STRATEGIES:
+            raise ConfigError(
+                f"comparison.strategies contains unknown strategy {strat_name!r}; "
+                f"valid: {sorted(VALID_STRATEGIES)}"
+            )
+
+    w_ret = _req_decimal(cmp_tbl, "comparison", "weight_total_return", ge=Decimal("0"), le=Decimal("1"))
+    w_cal = _req_decimal(cmp_tbl, "comparison", "weight_calmar", ge=Decimal("0"), le=Decimal("1"))
+    w_pf = _req_decimal(cmp_tbl, "comparison", "weight_profit_factor", ge=Decimal("0"), le=Decimal("1"))
+    w_oos_r = _req_decimal(cmp_tbl, "comparison", "weight_oos_avg_return", ge=Decimal("0"), le=Decimal("1"))
+    w_oos_p = _req_decimal(cmp_tbl, "comparison", "weight_oos_positive_ratio", ge=Decimal("0"), le=Decimal("1"))
+    weight_sum = w_ret + w_cal + w_pf + w_oos_r + w_oos_p
+    if weight_sum != Decimal("1"):
+        raise ConfigError(f"comparison scorecard weights must sum to 1.0, got {weight_sum}")
+
+    raw_presets = _require_key(cmp_tbl, "comparison", "ichimoku_presets")
+    if not isinstance(raw_presets, list) or not raw_presets:
+        raise ConfigError("comparison.ichimoku_presets must be a non-empty list of preset tables")
+    presets: list[IchimokuPresetConfig] = []
+    for idx, preset_tbl in enumerate(raw_presets):
+        if not isinstance(preset_tbl, dict):
+            raise ConfigError(f"comparison.ichimoku_presets[{idx}] must be a table")
+        section_label = f"comparison.ichimoku_presets[{idx}]"
+        label = _req_str(preset_tbl, section_label, "label")
+        presets.append(
+            IchimokuPresetConfig(
+                label=label,
+                params=_parse_ichimoku_config(preset_tbl, section_label),
+            )
+        )
+
+    comparison = ComparisonConfig(
+        strategies=cmp_strategies,
+        report_path=_req_str(cmp_tbl, "comparison", "report_path"),
+        stress_slippage_levels=_req_decimal_list(
+            cmp_tbl, "comparison", "stress_slippage_levels", gt=Decimal("0")
+        ),
+        weight_total_return=w_ret,
+        weight_calmar=w_cal,
+        weight_profit_factor=w_pf,
+        weight_oos_avg_return=w_oos_r,
+        weight_oos_positive_ratio=w_oos_p,
+        ichimoku_presets=tuple(presets),
+    )
+
+    opt_strategies = _req_str_list(opt_tbl, "optimizer", "strategies")
+    for strat_name in opt_strategies:
+        if strat_name not in VALID_STRATEGIES:
+            raise ConfigError(
+                f"optimizer.strategies contains unknown strategy {strat_name!r}; "
+                f"valid: {sorted(VALID_STRATEGIES)}"
+            )
+    opt_don_tbl = _require_section(opt_tbl, "donchian_ema")
+    opt_kel_tbl = _require_section(opt_tbl, "keltner_breakout")
+    opt_st_tbl = _require_section(opt_tbl, "supertrend_rsi")
+    opt_de_tbl = _require_section(opt_tbl, "dual_ema_adx")
+    opt_ich_tbl = _require_section(opt_tbl, "ichimoku")
+
+    raw_period_sets = _require_key(opt_ich_tbl, "optimizer.ichimoku", "period_sets")
+    if not isinstance(raw_period_sets, list) or not raw_period_sets:
+        raise ConfigError("optimizer.ichimoku.period_sets must be a non-empty list")
+    ich_period_sets: list[IchimokuPeriodSet] = []
+    for idx, ps_tbl in enumerate(raw_period_sets):
+        if not isinstance(ps_tbl, dict):
+            raise ConfigError(f"optimizer.ichimoku.period_sets[{idx}] must be a table")
+        ps_sec = f"optimizer.ichimoku.period_sets[{idx}]"
+        t_p = _req_int(ps_tbl, ps_sec, "tenkan_period", min_val=2)
+        k_p = _req_int(ps_tbl, ps_sec, "kijun_period", min_val=2)
+        b_p = _req_int(ps_tbl, ps_sec, "senkou_b_period", min_val=2)
+        d_p = _req_int(ps_tbl, ps_sec, "displacement", min_val=1)
+        if not (t_p < k_p <= b_p):
+            raise ConfigError(f"{ps_sec}: require tenkan < kijun <= senkou_b")
+        ich_period_sets.append(
+            IchimokuPeriodSet(
+                label=_req_str(ps_tbl, ps_sec, "label"),
+                tenkan_period=t_p,
+                kijun_period=k_p,
+                senkou_b_period=b_p,
+                displacement=d_p,
+            )
+        )
+    ich_exit_modes = _req_str_list(opt_ich_tbl, "optimizer.ichimoku", "exit_modes")
+    for mode in ich_exit_modes:
+        if mode not in VALID_ICHIMOKU_EXIT_MODES:
+            raise ConfigError(
+                f"optimizer.ichimoku.exit_modes contains invalid mode {mode!r}"
+            )
+
+    optimizer = OptimizerConfig(
+        strategies=opt_strategies,
+        report_path=_req_str(opt_tbl, "optimizer", "report_path"),
+        train_ratio=_req_decimal(opt_tbl, "optimizer", "train_ratio", gt=Decimal("0.3"), lt=Decimal("0.9")),
+        min_train_trades=_req_int(opt_tbl, "optimizer", "min_train_trades", min_val=1),
+        max_train_drawdown_pct=_req_decimal(
+            opt_tbl, "optimizer", "max_train_drawdown_pct", gt=Decimal("0"), le=Decimal("100")
+        ),
+        min_neighbor_profitable_ratio=_req_decimal(
+            opt_tbl, "optimizer", "min_neighbor_profitable_ratio", ge=Decimal("0"), le=Decimal("1")
+        ),
+        top_candidates_to_show=_req_int(opt_tbl, "optimizer", "top_candidates_to_show", min_val=1, max_val=10),
+        donchian_ema=DonchianGridConfig(
+            ema_periods=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "ema_periods", min_val=2),
+            entry_lookbacks=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "entry_lookbacks", min_val=2),
+            exit_lookbacks=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "exit_lookbacks", min_val=2),
+        ),
+        keltner_breakout=KeltnerGridConfig(
+            trend_ema_periods=_req_int_list(opt_kel_tbl, "optimizer.keltner_breakout", "trend_ema_periods", min_val=2),
+            channel_ema_periods=_req_int_list(opt_kel_tbl, "optimizer.keltner_breakout", "channel_ema_periods", min_val=2),
+            upper_atr_multipliers=_req_decimal_list(
+                opt_kel_tbl, "optimizer.keltner_breakout", "upper_atr_multipliers", gt=Decimal("0")
+            ),
+            exit_atr_multipliers=_req_decimal_list(
+                opt_kel_tbl, "optimizer.keltner_breakout", "exit_atr_multipliers", gt=None, ge=Decimal("0")
+            ),
+        ),
+        supertrend_rsi=SupertrendRsiGridConfig(
+            trend_ema_periods=_req_int_list(opt_st_tbl, "optimizer.supertrend_rsi", "trend_ema_periods", min_val=2),
+            st_atr_periods=_req_int_list(opt_st_tbl, "optimizer.supertrend_rsi", "st_atr_periods", min_val=2),
+            st_multipliers=_req_decimal_list(
+                opt_st_tbl, "optimizer.supertrend_rsi", "st_multipliers", gt=Decimal("0")
+            ),
+            rsi_mins=_req_decimal_list(opt_st_tbl, "optimizer.supertrend_rsi", "rsi_mins", gt=Decimal("0")),
+            rsi_maxs=_req_decimal_list(opt_st_tbl, "optimizer.supertrend_rsi", "rsi_maxs", gt=Decimal("0")),
+        ),
+        dual_ema_adx=DualEmaAdxGridConfig(
+            trend_ema_periods=_req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "trend_ema_periods", min_val=2),
+            fast_ema_periods=_req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "fast_ema_periods", min_val=2),
+            slow_ema_periods=_req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "slow_ema_periods", min_val=2),
+            adx_thresholds=_req_decimal_list(
+                opt_de_tbl, "optimizer.dual_ema_adx", "adx_thresholds", gt=Decimal("0")
+            ),
+        ),
+        ichimoku=IchimokuGridConfig(
+            period_sets=tuple(ich_period_sets),
+            require_bullish_future_kumo=_req_bool_list(
+                opt_ich_tbl, "optimizer.ichimoku", "require_bullish_future_kumo"
+            ),
+            require_chikou_above_price=_req_bool_list(
+                opt_ich_tbl, "optimizer.ichimoku", "require_chikou_above_price"
+            ),
+            exit_modes=ich_exit_modes,
+        ),
+    )
+
+    return AgentConfig(
+        exchange=exchange,
+        strategy=strategy,
+        risk=risk,
+        execution=execution,
+        backtest=backtest,
+        comparison=comparison,
+        optimizer=optimizer,
+    )

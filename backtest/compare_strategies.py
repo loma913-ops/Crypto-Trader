@@ -1,0 +1,345 @@
+"""Side-by-side strategy comparison, B&H benchmark, slippage stress test, and decision scorecard."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Sequence
+
+from backtest.fetch_candles import load_cached_candles, load_cached_market_rules
+from backtest.run_backtest import (
+    BacktestSummary,
+    align_candles,
+    compute_buy_and_hold_benchmark,
+    run_simulation,
+)
+from functions.config import AgentConfig, ComparisonConfig, load_config
+from functions.core.strategies.base import TradingStrategy
+from functions.core.strategies.ichimoku import IchimokuStrategy
+from functions.core.strategies.registry import build_strategy
+
+
+@dataclass(frozen=True)
+class StrategyEvaluation:
+    """Full-period and rolling-window evaluation for one strategy."""
+
+    label: str
+    summary: BacktestSummary
+    oos_folds: tuple[BacktestSummary, ...]
+    oos_avg_return_pct: Decimal
+    oos_positive_folds: int
+    oos_positive_ratio: Decimal
+    oos_worst_dd_pct: Decimal
+
+
+@dataclass(frozen=True)
+class ScoredStrategy:
+    """Strategy evaluation paired with its config-weighted composite score (0 to 100)."""
+
+    evaluation: StrategyEvaluation
+    composite_score: Decimal
+
+
+def _normalize_metric(values: Sequence[Decimal]) -> list[Decimal]:
+    """Min-max normalize a sequence of Decimals to [0, 100]."""
+    if not values:
+        return []
+    lo = min(values)
+    hi = max(values)
+    if hi == lo:
+        return [Decimal("50")] * len(values)
+    span = hi - lo
+    return [((v - lo) / span) * Decimal("100") for v in values]
+
+
+def score_evaluations(
+    evaluations: Sequence[StrategyEvaluation],
+    cmp_cfg: ComparisonConfig,
+) -> list[ScoredStrategy]:
+    """Compute transparent config-weighted decision scores (0 to 100) and rank descending."""
+    if not evaluations:
+        return []
+
+    ret_scores = _normalize_metric([e.summary.total_return_pct for e in evaluations])
+    cal_scores = _normalize_metric([e.summary.calmar_ratio for e in evaluations])
+    pf_scores = _normalize_metric([min(e.summary.profit_factor, Decimal("5")) for e in evaluations])
+    oos_ret_scores = _normalize_metric([e.oos_avg_return_pct for e in evaluations])
+    oos_pos_scores = _normalize_metric([e.oos_positive_ratio for e in evaluations])
+
+    scored: list[ScoredStrategy] = []
+    for idx, ev in enumerate(evaluations):
+        composite = (
+            (ret_scores[idx] * cmp_cfg.weight_total_return)
+            + (cal_scores[idx] * cmp_cfg.weight_calmar)
+            + (pf_scores[idx] * cmp_cfg.weight_profit_factor)
+            + (oos_ret_scores[idx] * cmp_cfg.weight_oos_avg_return)
+            + (oos_pos_scores[idx] * cmp_cfg.weight_oos_positive_ratio)
+        )
+        scored.append(ScoredStrategy(evaluation=ev, composite_score=composite))
+
+    return sorted(scored, key=lambda s: s.composite_score, reverse=True)
+
+
+def evaluate_strategy_fairly(
+    *,
+    label: str,
+    strategy: TradingStrategy,
+    cfg: AgentConfig,
+    candles_by_symbol: dict[str, list],
+    market_rules: dict[str, object],
+    aligned_start_bar: int,
+    total_bars: int,
+) -> StrategyEvaluation:
+    """Evaluate a strategy over the exact aligned full window and identical rolling windows."""
+    summary = run_simulation(
+        config=cfg,
+        strategy=strategy,
+        candles_by_symbol=candles_by_symbol,
+        market_rules=market_rules,
+        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        start_bar_offset=aligned_start_bar,
+    )
+
+    oos_folds: list[BacktestSummary] = []
+    cursor = aligned_start_bar + cfg.backtest.walk_forward_train_bars
+    while cursor + cfg.backtest.walk_forward_test_bars <= total_bars:
+        fold_end = cursor + cfg.backtest.walk_forward_test_bars
+        oos_folds.append(
+            run_simulation(
+                config=cfg,
+                strategy=strategy,
+                candles_by_symbol=candles_by_symbol,
+                market_rules=market_rules,
+                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                start_bar_offset=cursor,
+                end_bar_offset=fold_end,
+            )
+        )
+        cursor += cfg.backtest.walk_forward_step_bars
+
+    fold_count = len(oos_folds)
+    oos_avg_ret = (
+        sum((f.total_return_pct for f in oos_folds), Decimal("0")) / Decimal(fold_count)
+        if fold_count
+        else Decimal("0")
+    )
+    oos_pos = sum(1 for f in oos_folds if f.total_return_pct > Decimal("0"))
+    oos_pos_ratio = (Decimal(oos_pos) / Decimal(fold_count)) if fold_count else Decimal("0")
+    oos_worst_dd = max((f.max_drawdown_pct for f in oos_folds), default=Decimal("0"))
+
+    return StrategyEvaluation(
+        label=label,
+        summary=summary,
+        oos_folds=tuple(oos_folds),
+        oos_avg_return_pct=oos_avg_ret,
+        oos_positive_folds=oos_pos,
+        oos_positive_ratio=oos_pos_ratio,
+        oos_worst_dd_pct=oos_worst_dd,
+    )
+
+
+def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
+    """Run apples-to-apples next-bar-open comparison across all configured strategies and presets."""
+    cfg = config or load_config()
+    market_rules = load_cached_market_rules(cfg.backtest.candles_dir)
+    candles_by_symbol = {
+        sym: load_cached_candles(cfg.backtest.candles_dir, sym, cfg.exchange.candle_interval)
+        for sym in cfg.exchange.watchlist
+    }
+    common_ts, _ = align_candles(candles_by_symbol)
+    total_bars = len(common_ts)
+
+    primary_strategies: list[tuple[str, TradingStrategy]] = [
+        (name, build_strategy(cfg.strategy, name)) for name in cfg.comparison.strategies
+    ]
+    ichimoku_variants: list[tuple[str, TradingStrategy]] = [
+        (
+            f"ichimoku:{preset.label}",
+            IchimokuStrategy(preset.params, cfg.strategy.common),
+        )
+        for preset in cfg.comparison.ichimoku_presets
+    ]
+
+    aligned_start_bar = max(
+        s.warmup_bars for _, s in (primary_strategies + ichimoku_variants)
+    )
+    start_dt = datetime.fromtimestamp(common_ts[aligned_start_bar] / 1000, tz=timezone.utc).strftime(
+        "%Y-%m-%d %H:%M UTC"
+    )
+    end_dt = datetime.fromtimestamp(common_ts[-1] / 1000, tz=timezone.utc).strftime(
+        "%Y-%m-%d %H:%M UTC"
+    )
+    generated_at = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    bh = compute_buy_and_hold_benchmark(
+        candles_by_symbol=candles_by_symbol,
+        watchlist=cfg.exchange.watchlist,
+        start_bar_offset=aligned_start_bar,
+    )
+
+    primary_evals = [
+        evaluate_strategy_fairly(
+            label=label,
+            strategy=strat,
+            cfg=cfg,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            aligned_start_bar=aligned_start_bar,
+            total_bars=total_bars,
+        )
+        for label, strat in primary_strategies
+    ]
+    primary_ranked = score_evaluations(primary_evals, cfg.comparison)
+
+    variant_evals = [
+        evaluate_strategy_fairly(
+            label=label,
+            strategy=strat,
+            cfg=cfg,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            aligned_start_bar=aligned_start_bar,
+            total_bars=total_bars,
+        )
+        for label, strat in ichimoku_variants
+    ]
+    variant_ranked = score_evaluations(variant_evals, cfg.comparison)
+
+    gaps_detected = primary_evals[0].summary.candle_gaps_detected if primary_evals else 0
+
+    lines: list[str] = [
+        "# Trading Strategy Comparison Report",
+        "",
+        f"- **Generated:** {generated_at}",
+        f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation",
+        f"- **Aligned Evaluation Window:** {start_dt} to {end_dt} ({total_bars - aligned_start_bar} bars, common warmup={aligned_start_bar}, candle gaps={gaps_detected})",
+        f"- **Watchlist:** {', '.join(cfg.exchange.watchlist)}",
+        f"- **Equal-Weight Buy & Hold Benchmark:** Return `{bh.basket_return_pct:+.2f}%`, MaxDD `{bh.basket_max_drawdown_pct:.2f}%`",
+        f"- **Seed Capital:** `${cfg.backtest.initial_capital_usdt:.2f}` USDT",
+        f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
+        f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars",
+        f"- **Scorecard Weights:** Return `{cfg.comparison.weight_total_return}`, Calmar `{cfg.comparison.weight_calmar}`, PF `{cfg.comparison.weight_profit_factor}`, Rolling Avg Return `{cfg.comparison.weight_oos_avg_return}`, Rolling Positive Ratio `{cfg.comparison.weight_oos_positive_ratio}`",
+        "",
+        "> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, whereas `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and `ichimoku` are evaluated on literature defaults. Always verify blind walk-forward performance in `reports/stage1_summary.md` and slippage sensitivity below.",
+        "",
+        "## 1. Head-to-Head Configured Strategies (Next-Bar-Open)",
+        "",
+        "| Rank | Strategy | Score | Total Return | CAGR | MaxDD | Calmar | Trades | Win Rate | PF | Closed PnL | Excl Top-3 PnL | Breaches (D/DD) | Rolling Avg |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+
+    print(f"=== Head-to-Head Configured Strategies (NextBarOpen, gaps={gaps_detected}, B&H={bh.basket_return_pct:+.2f}%) ===")
+    for rank, item in enumerate(primary_ranked, start=1):
+        ev = item.evaluation
+        s = ev.summary
+        print(
+            f"  #{rank} {ev.label:<17} Score={item.composite_score:5.1f} | "
+            f"Ret={s.total_return_pct:+6.2f}% | MaxDD={s.max_drawdown_pct:5.2f}% | "
+            f"PF={s.profit_factor:4.2f} | Trades={s.trade_count:3d} | "
+            f"ExclTop3=${s.pnl_excl_top3_usdt:+6.2f} | CB(D/DD)={s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
+            f"Roll={ev.oos_avg_return_pct:+5.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)})"
+        )
+        lines.append(
+            f"| {rank} | `{ev.label}` | **{item.composite_score:.1f}** | {s.total_return_pct:+.2f}% | "
+            f"{s.cagr_pct:+.2f}% | {s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.trade_count} | "
+            f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.closed_pnl_usdt:+.2f} | "
+            f"${s.pnl_excl_top3_usdt:+.2f} | {s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
+            f"{ev.oos_avg_return_pct:+.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)}) |"
+        )
+    lines.append(
+        f"| B&H | `equal_weight_buy_hold` | N/A | {bh.basket_return_pct:+.2f}% | N/A | "
+        f"{bh.basket_max_drawdown_pct:.2f}% | N/A | 4 | N/A | N/A | N/A | N/A | N/A | N/A |"
+    )
+
+    # Slippage Stress Test Table
+    lines.extend([
+        "",
+        "## 2. Slippage Sensitivity Stress Test (Fixed 0.20% Taker Fee)",
+        "",
+        "| Strategy | "
+        + " | ".join(f"Slip {s * 100:.1f}%/leg" for s in cfg.comparison.stress_slippage_levels)
+        + " |",
+        "| --- | " + " | ".join("---" for _ in cfg.comparison.stress_slippage_levels) + " |",
+    ])
+    print("\n=== Slippage Stress Test ===")
+    for label, strat in primary_strategies:
+        cols: list[str] = []
+        for slip in cfg.comparison.stress_slippage_levels:
+            stress_cfg = replace(cfg, backtest=replace(cfg.backtest, slippage_pct=slip))
+            res = run_simulation(
+                config=stress_cfg,
+                strategy=strat,
+                candles_by_symbol=candles_by_symbol,
+                market_rules=market_rules,
+                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                start_bar_offset=aligned_start_bar,
+            )
+            cols.append(f"{res.total_return_pct:+.2f}% (PF {res.profit_factor:.2f})")
+        print(f"  {label:<17} " + " | ".join(cols))
+        lines.append(f"| `{label}` | " + " | ".join(cols) + " |")
+
+    # Rolling 90-day fold comparison
+    if primary_evals and primary_evals[0].oos_folds:
+        lines.extend([
+            "",
+            "## 3. Rolling 90-Day Window Comparison",
+            "",
+        ])
+        header = "| Window | Period (UTC) | " + " | ".join(f"`{ev.label}`" for ev in primary_evals) + " |"
+        sep = "| --- | --- | " + " | ".join("---" for _ in primary_evals) + " |"
+        lines.extend([header, sep])
+
+        cursor = aligned_start_bar + cfg.backtest.walk_forward_train_bars
+        for fold_idx in range(len(primary_evals[0].oos_folds)):
+            fold_end = cursor + cfg.backtest.walk_forward_test_bars
+            f_start = datetime.fromtimestamp(common_ts[cursor] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            f_end = datetime.fromtimestamp(common_ts[fold_end - 1] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+            cols = []
+            for ev in primary_evals:
+                f = ev.oos_folds[fold_idx]
+                cols.append(f"{f.total_return_pct:+.2f}% (DD {f.max_drawdown_pct:.1f}%, {f.trade_count}t)")
+            lines.append(f"| Fold {fold_idx + 1} | {f_start} to {f_end} | " + " | ".join(cols) + " |")
+            cursor += cfg.backtest.walk_forward_step_bars
+
+    # Ichimoku preset sensitivity comparison
+    lines.extend([
+        "",
+        "## 4. Ichimoku Preset Sensitivity (Crypto 24/7 vs. Classic, Strict vs. Relaxed)",
+        "",
+        "| Rank | Preset | Score | Total Return | MaxDD | Calmar | Trades | Win Rate | PF | Excl Top-3 PnL | Rolling Avg |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for rank, item in enumerate(variant_ranked, start=1):
+        ev = item.evaluation
+        s = ev.summary
+        lines.append(
+            f"| {rank} | `{ev.label}` | {item.composite_score:.1f} | {s.total_return_pct:+.2f}% | "
+            f"{s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.trade_count} | "
+            f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.pnl_excl_top3_usdt:+.2f} | "
+            f"{ev.oos_avg_return_pct:+.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)}) |"
+        )
+
+    winner = primary_ranked[0]
+    lines.extend([
+        "",
+        "## 5. Decision Summary",
+        "",
+        f"- **Highest-Scoring Configured Strategy:** `{winner.evaluation.label}` "
+        f"(Score `{winner.composite_score:.1f}/100`, Return `{winner.evaluation.summary.total_return_pct:+.2f}%`, "
+        f"MaxDD `{winner.evaluation.summary.max_drawdown_pct:.2f}%`, PF `{winner.evaluation.summary.profit_factor:.2f}`).",
+        f"- **Benchmark Context:** Equal-weight Buy & Hold across the 4 pairs returned `{bh.basket_return_pct:+.2f}%` "
+        f"with `{bh.basket_max_drawdown_pct:.2f}%` MaxDD over the exact same window.",
+        "- **How to Switch Active Strategy:** Set `strategy.active_strategy` in `config/agent_config.toml` and re-run `uv run pytest` and `uv run python -m backtest.run_backtest`.",
+    ])
+
+    report_file = Path(cfg.comparison.report_path)
+    report_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\nSaved strategy comparison report -> {report_file}")
+    return report_file
+
+
+if __name__ == "__main__":
+    run_strategy_comparison()

@@ -1,0 +1,229 @@
+"""Unit tests for Keltner Breakout, Supertrend+RSI, Dual EMA+ADX, and their Decimal indicators."""
+
+from decimal import Decimal
+
+from functions.adapters.base import Candle
+from functions.config import (
+    DualEmaAdxConfig,
+    KeltnerBreakoutConfig,
+    StrategyCommonConfig,
+    SupertrendRsiConfig,
+)
+from functions.core.strategies.base import ExitSignal
+from functions.core.strategies.dual_ema_adx import DualEmaAdxStrategy
+from functions.core.strategies.indicators import (
+    compute_adx_series,
+    compute_rsi_series,
+    compute_supertrend_series,
+)
+from functions.core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from functions.core.strategies.supertrend_rsi import SupertrendRsiStrategy
+
+
+def _bar(idx: int, o: str, h: str, l: str, c: str) -> Candle:
+    return Candle(
+        open_time_ms=idx * 14_400_000,
+        close_time_ms=(idx + 1) * 14_400_000 - 1,
+        open=Decimal(o),
+        high=Decimal(h),
+        low=Decimal(l),
+        close=Decimal(c),
+        volume=Decimal("10"),
+        quote_volume=Decimal("1000"),
+    )
+
+
+def _common_cfg() -> StrategyCommonConfig:
+    return StrategyCommonConfig(
+        atr_period=2,
+        atr_stop_multiplier=Decimal("2.0"),
+        stop_ratchet_min_pct=Decimal("0.005"),
+        stop_ratchet_min_ticks=2,
+        reentry_cooldown_bars=2,
+    )
+
+
+def test_rsi_supertrend_and_adx_are_strictly_causal() -> None:
+    candles_a = [
+        _bar(i, str(100 + i * 2), str(103 + i * 2), str(99 + i * 2), str(102 + i * 2))
+        for i in range(15)
+    ]
+    candles_b = list(candles_a)
+    for i in range(10, 15):
+        candles_b[i] = _bar(i, "500", "510", "50", "60")
+
+    rsi_a = compute_rsi_series([c.close for c in candles_a], period=3)
+    rsi_b = compute_rsi_series([c.close for c in candles_b], period=3)
+    st_a, dir_a = compute_supertrend_series(candles_a, atr_period=3, multiplier=Decimal("2.0"))
+    st_b, dir_b = compute_supertrend_series(candles_b, atr_period=3, multiplier=Decimal("2.0"))
+    adx_a, pdi_a, mdi_a = compute_adx_series(candles_a, period=3)
+    adx_b, pdi_b, mdi_b = compute_adx_series(candles_b, period=3)
+
+    for i in range(10):
+        assert rsi_a[i] == rsi_b[i]
+        assert st_a[i] == st_b[i]
+        assert dir_a[i] == dir_b[i]
+        assert adx_a[i] == adx_b[i]
+        assert pdi_a[i] == pdi_b[i]
+        assert mdi_a[i] == mdi_b[i]
+
+    assert rsi_a[9] == Decimal("100")
+    assert adx_a[9] is not None and adx_a[9] > Decimal("50")
+    assert pdi_a[9] is not None and mdi_a[9] is not None and pdi_a[9] > mdi_a[9]
+
+
+def test_keltner_breakout_entry_and_exit() -> None:
+    strat = KeltnerBreakoutStrategy(
+        params=KeltnerBreakoutConfig(
+            trend_ema_period=5,
+            channel_ema_period=5,
+            channel_atr_period=4,
+            upper_atr_multiplier=Decimal("1.5"),
+            exit_atr_multiplier=Decimal("0.0"),
+        ),
+        common=_common_cfg(),
+    )
+    candles = [
+        _bar(0, "100", "101", "99", "100"),
+        _bar(1, "100", "101", "99", "100"),
+        _bar(2, "100", "101", "99", "100"),
+        _bar(3, "100", "101", "99", "100"),
+        _bar(4, "100", "101", "99", "100"),
+        _bar(5, "100", "112", "100", "112"),
+        _bar(6, "112", "112", "92", "93"),
+    ]
+    prep = strat.prepare(candles)
+
+    cand = strat.evaluate_entry(
+        symbol="BTC_USDT",
+        candles=candles,
+        bar_index=5,
+        prepared=prep,
+        has_open_position=False,
+        cooldown_remaining_bars=0,
+    )
+    assert cand is not None
+    assert cand.strategy_name == "keltner_breakout"
+    assert cand.breakout_score > Decimal("0")
+
+    exit_sig = strat.evaluate_open(
+        symbol="BTC_USDT",
+        candles=candles,
+        bar_index=6,
+        prepared=prep,
+        current_stop_price=Decimal("80"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(exit_sig, ExitSignal)
+    assert exit_sig.reason == "KELTNER_TREND_EXIT"
+
+
+def test_supertrend_rsi_fresh_flip_and_bearish_exit() -> None:
+    strat = SupertrendRsiStrategy(
+        params=SupertrendRsiConfig(
+            trend_ema_period=3,
+            st_atr_period=2,
+            st_multiplier=Decimal("1.5"),
+            rsi_period=2,
+            rsi_min=Decimal("40"),
+            rsi_max=Decimal("95"),
+            require_fresh_flip=True,
+        ),
+        common=_common_cfg(),
+    )
+    candles = [
+        _bar(0, "110", "111", "105", "106"),
+        _bar(1, "106", "107", "101", "102"),
+        _bar(2, "102", "103", "97", "98"),
+        _bar(3, "98", "99", "95", "96"),
+        # Sharp reversal flips Supertrend bullish and clears EMA(3)
+        _bar(4, "96", "112", "96", "111"),
+        # Second bullish bar blocked by require_fresh_flip=True
+        _bar(5, "111", "115", "110", "114"),
+        # Sharp crash flips Supertrend bearish
+        _bar(6, "114", "114", "85", "86"),
+    ]
+    prep = strat.prepare(candles)
+
+    cand = strat.evaluate_entry(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=4,
+        prepared=prep,
+        has_open_position=False,
+        cooldown_remaining_bars=0,
+    )
+    assert cand is not None
+    assert cand.strategy_name == "supertrend_rsi"
+
+    blocked = strat.evaluate_entry(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=5,
+        prepared=prep,
+        has_open_position=False,
+        cooldown_remaining_bars=0,
+    )
+    assert blocked is None
+
+    exit_sig = strat.evaluate_open(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=6,
+        prepared=prep,
+        current_stop_price=Decimal("70"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(exit_sig, ExitSignal)
+    assert exit_sig.reason == "SUPERTREND_BEARISH_FLIP"
+
+
+def test_dual_ema_adx_entry_and_bearish_cross_exit() -> None:
+    strat = DualEmaAdxStrategy(
+        params=DualEmaAdxConfig(
+            trend_ema_period=4,
+            fast_ema_period=2,
+            slow_ema_period=4,
+            adx_period=2,
+            adx_threshold=Decimal("20"),
+            require_fresh_signal=True,
+        ),
+        common=_common_cfg(),
+    )
+    candles = [
+        _bar(0, "105", "106", "103", "104"),
+        _bar(1, "104", "105", "101", "102"),
+        _bar(2, "102", "103", "99", "100"),
+        _bar(3, "100", "101", "97", "98"),
+        _bar(4, "98", "99", "96", "97"),
+        _bar(5, "97", "106", "97", "105"),
+        _bar(6, "105", "114", "104", "113"),
+        _bar(7, "113", "114", "90", "91"),
+    ]
+    prep = strat.prepare(candles)
+
+    entries = [
+        strat.evaluate_entry(
+            symbol="ETH_USDT",
+            candles=candles,
+            bar_index=i,
+            prepared=prep,
+            has_open_position=False,
+            cooldown_remaining_bars=0,
+        )
+        for i in range(4, 7)
+    ]
+    valid = [e for e in entries if e is not None]
+    assert len(valid) == 1
+    assert valid[0].strategy_name == "dual_ema_adx"
+
+    exit_sig = strat.evaluate_open(
+        symbol="ETH_USDT",
+        candles=candles,
+        bar_index=7,
+        prepared=prep,
+        current_stop_price=Decimal("70"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(exit_sig, ExitSignal)
+    assert exit_sig.reason == "DUAL_EMA_BEARISH_CROSS"

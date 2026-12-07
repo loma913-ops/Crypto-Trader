@@ -4,10 +4,10 @@ from decimal import Decimal
 
 from backtest.compare_strategies import StrategyEvaluation, score_evaluations
 from backtest.run_backtest import BacktestSummary
-from functions.adapters.base import Candle
-from functions.config import IchimokuConfig, StrategyCommonConfig, load_config
-from functions.core.strategies.base import ExitSignal, RatchetSignal
-from functions.core.strategies.ichimoku import IchimokuStrategy, compute_ichimoku_components
+from adapters.base import Candle
+from config import IchimokuConfig, StrategyCommonConfig, load_config
+from core.strategies.base import ExitSignal, RatchetSignal
+from core.strategies.ichimoku import IchimokuStrategy, compute_ichimoku_components
 
 
 def _uptrend_candles(count: int) -> list[Candle]:

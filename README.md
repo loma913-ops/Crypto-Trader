@@ -1,6 +1,6 @@
 # Autonomous Spot Crypto Trading Agent
 
-A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Python 3.14 on Cloud Run functions) executing pluggable 4-hour trend-following strategies on Poloniex behind a portable `ExchangeAdapter`.
+A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Python 3.14 on Cloud Run functions 2nd gen) executing pluggable 4-hour trend-following strategies on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
 
 ## Table of Contents
 
@@ -8,27 +8,48 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 - [2. Architecture Overview](#2-architecture-overview)
 - [3. Repository Structure](#3-repository-structure)
 - [4. Stage 1 Quickstart & Strategy Comparison](#4-stage-1-quickstart--strategy-comparison)
-- [5. Roadmap](#5-roadmap)
+- [5. Stage 2 Deployment & Secrets Runbook](#5-stage-2-deployment--secrets-runbook)
+- [6. Roadmap](#6-roadmap)
 
 ## 1. Key Features
 
-- **Pluggable Strategy Registry:** Five config-selected pure-Python `Decimal` strategies (`donchian_ema`, `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and strictly causal `ichimoku`) sharing unified ATR stops and cooldowns.
-- **Strategy Comparison Framework:** Side-by-side historical, walk-forward, and config-weighted scorecard reports (`reports/strategy_comparison.md`) on identical candle windows.
-- **Anti-Overfitting Optimizer:** Strict 70/30 Train/Holdout plateau explorer (`backtest/optimize_strategies.py` -> `reports/optimization_report.md`) that rejects isolated parameter spikes and outputs copy-pasteable TOML blocks for human review.
-- **Portable Exchange Layer:** Isolated `ExchangeAdapter` interface with a Poloniex Spot V3 REST implementation and config-driven token-bucket + `Retry-After` rate limiting.
+- **Pluggable Strategy Registry:** Five config-selected pure-Python `Decimal` strategies (`supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, and strictly causal `ichimoku`) sharing unified ATR stops and cooldowns.
+- **Portable Exchange Layer:** Isolated `ExchangeAdapter` interface with a full Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private), a conservative Firestore-backed `PaperAdapter` for `SHADOW` mode, and shared `TokenBucketRateLimiter` + `Retry-After` handling.
+- **Fail-Closed LLM Veto Gate:** On-demand `gemini-3.8-flash` (`google-genai`) qualitative filter fed by `defusedxml`-sanitized keyless RSS feeds and Poloniex venue health flags, failing closed on outages or invalid JSON.
+- **Transactional Firestore State & Lockdown:** Native UTC `Timestamp` persistence, optimistic `revision` concurrency, append-only position event ledgers, and deny-all client `firestore.rules`.
+- **Authenticated Telegram Controls:** Secret-token and sender-allowlisted webhook supporting `/status`, `/pause`, `/resume` (with two-step nonce confirmation on financial halts), `/sync`, `/flatten`, and `/llm`, plus daily `00:00 UTC` heartbeats.
 - **Fail-Fast Configuration:** Strict TOML config validation (`config/agent_config.toml`) with zero hardcoded parameter fallbacks.
-- **Risk & Portfolio Rails:** Volatility-adjusted sizing, per-asset notional caps, minimum quote reserves, and drawdown circuit breakers.
 
 ## 2. Architecture Overview
 
 ```mermaid
-flowchart LR
-    CFG["config/agent_config.toml"] --> LOADER["functions/config.py"]
-    LOADER --> REG["Strategy Registry (5 Strategies)"]
-    RL["TokenBucketRateLimiter"] --> ADAPTER["ExchangeAdapter (PoloniexSpotAdapter)"]
-    ADAPTER --> CORE["Deterministic Core (strategies/ + risk.py)"]
-    REG --> CORE
-    CORE --> BT["Stage 1 Backtest & Strategy Comparison"]
+flowchart TD
+    CS["Cloud Scheduler (4h UTC Cron)"] --> LOOP["functions/main.py: trading_cycle"]
+    TG_USER["Operator (Telegram App)"] -->|"Webhook + Secret Token"| TG_FN["functions/main.py: telegram_webhook"]
+
+    subgraph CORE["Cloud Run Functions 2nd Gen (Python 3.14, europe-west4)"]
+        LOOP --> RECON["core/reconciler.py (Balances, Cashflows, Stops, Dust)"]
+        RECON --> EXEC["core/executor.py (Strategy-Agnostic Orchestrator)"]
+        EXEC --> STRAT["core/strategies/ (supertrend_rsi + Risk Engine)"]
+        EXEC --> VETO["llm/veto_gate.py (gemini-3.8-flash Fail-Closed)"]
+        VETO --> NEWS["llm/news_fetcher.py (defusedxml RSS + Venue Health)"]
+        TG_FN --> TG["ops/telegram.py (Auth + 6 Commands + Alerts)"]
+        TG --> RECON
+        TG --> EXEC
+    end
+
+    subgraph ADAPTER["ExchangeAdapter Boundary"]
+        POLO["adapters/poloniex.py (Public + HMAC-SHA256 Private)"]
+        PAPER["adapters/paper.py (Firestore Paper Trading)"]
+    end
+
+    RECON --> ADAPTER
+    EXEC --> ADAPTER
+    EXEC --> STORE["ops/store.py (Transactions + Batched Reads)"]
+    TG --> STORE
+    STORE --> FS[("Cloud Firestore (Deny-All Client Rules)")]
+    LOOP -.->|"Read Secrets"| SM["Secret Manager (OPS_SECRETS + EXCHANGE_SECRETS)"]
+    TG_FN -.->|"Read Secrets"| SM
 ```
 
 ## 3. Repository Structure
@@ -36,37 +57,48 @@ flowchart LR
 ```text
 Crypto-Trader/
 ├── config/
-│   └── agent_config.toml           # Fail-fast static configuration & active_strategy selector
+│   ├── agent_config.toml               # Fail-fast static configuration (strategy, risk, Firebase, LLM, news, Telegram)
+│   └── gcf_artifacts_cleanup_policy.json # Artifact Registry retention policy (keep 3, delete >1d)
 ├── functions/
-│   ├── config.py                   # Strict TOML config loader & validator
+│   ├── main.py                         # Cloud Run functions 2nd gen entrypoints (trading_cycle + telegram_webhook)
+│   ├── config.py                       # Strict TOML config loader & validator (zero hardcoded fallbacks)
+│   ├── requirements.txt                # Production-only exported dependencies for Firebase deploy
 │   ├── adapters/
-│   │   ├── base.py                 # ExchangeAdapter protocol & Decimal models
-│   │   └── poloniex.py             # Poloniex Spot V3 REST adapter with rate limiting
-│   ├── ops/
-│   │   └── rate_limit.py           # TokenBucketRateLimiter & Retry-After parser
-│   └── core/
-│       ├── risk.py                 # Position sizing, precision rounding & circuit breakers
-│       ├── strategy.py             # Strategy facade re-exporting registry & contracts
-│       └── strategies/
-│           ├── base.py             # TradingStrategy protocol, signals, ranking & ATR ratchet
-│           ├── indicators.py       # Pure-Python Decimal EMA, ATR, RSI, Supertrend, ADX, Midpoint
-│           ├── donchian_ema.py     # Donchian channel breakout + EMA trend strategy
-│           ├── keltner_breakout.py # Keltner Channel ATR breakout + macro EMA strategy
-│           ├── supertrend_rsi.py   # Supertrend + RSI momentum + macro EMA strategy
-│           ├── dual_ema_adx.py     # Dual EMA crossover + ADX trend-strength strategy
-│           ├── ichimoku.py         # Strictly causal Ichimoku Kinko Hyo strategy
-│           └── registry.py         # Strategy factory & registry
+│   │   ├── base.py                     # ExchangeAdapter protocol & Decimal models
+│   │   ├── poloniex.py                 # Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private)
+│   │   └── paper.py                    # Conservative Firestore-backed Shadow PaperAdapter
+│   ├── core/
+│   │   ├── reconciler.py               # Balance sync, dust boundary, cashflow HWM adjustment, stop sync
+│   │   ├── executor.py                 # 4h cycle orchestrator, IOC/Smart Order execution, flatten
+│   │   ├── risk.py                     # Position sizing, precision rounding & circuit breakers
+│   │   ├── strategy.py                 # Strategy facade re-exporting registry & contracts
+│   │   └── strategies/                 # Pluggable pure-Python Decimal strategies & indicators
+│   ├── llm/
+│   │   ├── news_fetcher.py             # Keyless RSS/Atom aggregator via defusedxml & rate limiting
+│   │   └── veto_gate.py                # Fail-closed Gemini Developer API veto gate (google-genai)
+│   └── ops/
+│       ├── rate_limit.py               # TokenBucketRateLimiter & Retry-After parser
+│       ├── secrets.py                  # Fail-fast OPS_SECRETS & EXCHANGE_SECRETS JSON loader
+│       ├── store.py                    # Transactional Firestore store (native UTC Timestamps, revisions)
+│       └── telegram.py                 # Rate-limited Telegram client & authenticated webhook router
 ├── backtest/
-│   ├── fetch_candles.py            # Paginated 4h OHLCV & /markets downloader
-│   ├── run_backtest.py             # Active-strategy Stage 1 report (reports/stage1_summary.md)
-│   ├── compare_strategies.py       # Side-by-side comparison (reports/strategy_comparison.md)
-│   └── optimize_strategies.py      # Anti-overfitting Train/Holdout plateau explorer
+│   ├── fetch_candles.py                # Paginated 4h OHLCV & /markets downloader
+│   ├── run_backtest.py                 # Active-strategy Stage 1 report
+│   ├── compare_strategies.py           # Side-by-side 5-strategy comparison report
+│   └── optimize_strategies.py          # Anti-overfitting 70/30 Train/Holdout plateau explorer
+├── scripts/
+│   ├── prepare_deploy.py               # Validates config, bundles agent_config.toml, exports requirements.txt
+│   ├── bootstrap_firestore.py          # Explicit idempotent SHADOW mode Firestore seeder
+│   └── verify_poloniex_readonly.py     # Read-only Poloniex private balance & wallet activity verifier
 ├── reports/
-│   ├── stage1_summary.md           # Active strategy validation & Canary feasibility summary
-│   ├── strategy_comparison.md      # Head-to-head 5-strategy comparison report
-│   └── optimization_report.md      # Read-only plateau optimization & Holdout verdicts
-├── tests/                          # Pytest unit tests
-└── pyproject.toml                  # Python 3.14 project metadata (uv)
+│   ├── strategy_backtest_summary.md    # Active strategy validation & Canary feasibility summary
+│   ├── strategy_comparison.md          # Head-to-head 5-strategy comparison report
+│   └── optimization_report.md          # Read-only plateau optimization & Holdout verdicts
+├── tests/                              # Stage 1 + Stage 2 Pytest unit and integration test suite
+├── firestore.rules                     # Strict backend-only deny-all client SDK security rules
+├── firebase.json                       # Firebase Firestore rules & python313 2nd gen functions config
+├── .firebaserc                         # Default Firebase project alias (crypto-trader-bot-drh)
+└── pyproject.toml                      # Python 3.14 project metadata & editable functions/ layout (uv)
 ```
 
 ## 4. Stage 1 Quickstart & Strategy Comparison
@@ -77,7 +109,7 @@ Crypto-Trader/
 uv sync
 ```
 
-2. Run the unit test suite:
+2. Run the full unit and integration test suite:
 
 ```powershell
 uv run pytest
@@ -89,7 +121,7 @@ uv run pytest
 uv run python -m backtest.fetch_candles
 ```
 
-4. Run the active strategy validation report (writes `reports/stage1_summary.md`):
+4. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md`):
 
 ```powershell
 uv run python -m backtest.run_backtest
@@ -101,16 +133,84 @@ uv run python -m backtest.run_backtest
 uv run python -m backtest.compare_strategies
 ```
 
-6. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md` with Train/Holdout verdicts and copy-pasteable TOML blocks):
+6. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`):
 
 ```powershell
 uv run python -m backtest.optimize_strategies
 ```
 
-To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"donchian_ema"`, `"keltner_breakout"`, `"supertrend_rsi"`, `"dual_ema_adx"`, or `"ichimoku"`).
+To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
 
-## 5. Roadmap
+## 5. Stage 2 Deployment & Secrets Runbook
+
+Stage 2 deploys to Firebase Blaze (`crypto-trader-bot-drh`) in `europe-west4` (non-US region to avoid Poloniex geo-blocking) with `config/runtime.mode = "SHADOW"`, where `PaperAdapter` runs 100% isolated on virtual equity and private Poloniex writes remain disabled.
+
+### 5.1 Project Infrastructure (Provisioned)
+
+1. **Firebase & GCP Project:** `crypto-trader-bot-drh` linked to Cloud Billing (Blaze) in `.firebaserc`.
+2. **Firestore Database:** `(default)` Native Mode (`standard`) in **`europe-west4`**.
+3. **Billing Guardrails:** Monthly budget alert (`5 EUR`) with thresholds at `40%` (`2 EUR`), `100%` (`5 EUR`), and `100%` forecasted spend.
+4. **Artifact Registry Cleanup:** `gcf-artifacts` in `europe-west4` configured via `config/gcf_artifacts_cleanup_policy.json` (retains the 3 most recent images and deletes older images after 1 day).
+
+### 5.2 Secret Manager Setup (`OPS_SECRETS` & `EXCHANGE_SECRETS`)
+
+Both secret containers exist in Secret Manager (`EXCHANGE_SECRETS` Version 1 is `{}` for `SHADOW` mode). Before deploying, populate `OPS_SECRETS` Version 1 in Google Cloud Console (or via `gcloud secrets versions add`) with:
+
+```json
+{
+  "telegram_bot_token": "123456789:AA...",
+  "telegram_webhook_secret": "replace-with-strong-random-hex-secret",
+  "telegram_allowed_chat_ids": [123456789],
+  "telegram_allowed_user_ids": [123456789],
+  "gemini_api_key": "AIza..."
+}
+```
+
+Generate a random `telegram_webhook_secret` locally without writing it to disk:
+
+```powershell
+uv run python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+When promoting to Stage 3 `CANARY`, add a new version to `EXCHANGE_SECRETS` containing your **withdrawal-disabled** Poloniex Spot API credentials (`poloniex_api_key`, `poloniex_api_secret`).
+
+### 5.3 Bootstrap, Deploy & Register Webhook
+
+1. **Bootstrap Firestore** (one-time idempotent seed for `config/runtime`, `state/portfolio`, `paper_state/account`, and `FLAT` `positions/{symbol}`):
+
+```powershell
+uv run python scripts/bootstrap_firestore.py --project crypto-trader-bot-drh
+```
+
+2. **Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
+
+```powershell
+firebase deploy --only firestore:rules,functions --project crypto-trader-bot-drh
+```
+
+(`firebase.json` runs `uv run python scripts/prepare_deploy.py` automatically during `predeploy` to validate `config/agent_config.toml`, bundle `functions/agent_config.toml`, and export `functions/requirements.txt`.)
+
+3. **Register the Telegram Bot webhook** using the deployed `telegram_webhook` HTTPS URL printed by `firebase deploy` and the `telegram_webhook_secret` stored in `OPS_SECRETS`:
+
+```powershell
+curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
+  -H "Content-Type: application/json" `
+  -d '{"url":"https://europe-west4-crypto-trader-bot-drh.cloudfunctions.net/telegram_webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
+```
+
+4. **Verify live operation:** Send `/status`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `1 0,4,8,12,16,20 * * *` UTC.
+
+### 5.4 Pre-Stage 3 Read-Only Poloniex Verification
+
+Before switching `config/runtime.mode` from `"SHADOW"` to `"CANARY"`, verify your withdrawal-disabled Poloniex API key (private order writes are hard-blocked):
+
+```powershell
+$env:EXCHANGE_SECRETS = '{"poloniex_api_key":"...","poloniex_api_secret":"..."}'
+uv run python scripts/verify_poloniex_readonly.py --days 14
+```
+
+## 6. Roadmap
 
 - **Stage 1 (Complete):** Pluggable 5-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Poloniex public adapter, strategy comparison framework, unit tests, and historical validation.
-- **Stage 2 (Next):** Firebase Cloud Functions (2nd gen, `europe-west4`), backend-only Firestore store and `firestore.rules`, Gemini Developer API veto gate, keyless RSS/status aggregator, `PaperAdapter`, and Telegram webhook.
-- **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdt`) graduating to full Live mode.
+- **Stage 2 (Implemented; Pending Live Soak):** Firebase Cloud Functions (2nd gen, `europe-west4`), backend-only Firestore store and `firestore.rules`, `gemini-3.8-flash` veto gate, `defusedxml` RSS/venue health aggregator, conservative `PaperAdapter`, authenticated Telegram webhook, and deploy/bootstrap CLI scripts.
+- **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdt` >= `$50` USDT) graduating to full Live mode.

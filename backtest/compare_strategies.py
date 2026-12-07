@@ -15,10 +15,10 @@ from backtest.run_backtest import (
     compute_buy_and_hold_benchmark,
     run_simulation,
 )
-from functions.config import AgentConfig, ComparisonConfig, load_config
-from functions.core.strategies.base import TradingStrategy
-from functions.core.strategies.ichimoku import IchimokuStrategy
-from functions.core.strategies.registry import build_strategy
+from config import AgentConfig, ComparisonConfig, load_config
+from core.strategies.base import TradingStrategy
+from core.strategies.ichimoku import IchimokuStrategy
+from core.strategies.registry import build_strategy
 
 
 @dataclass(frozen=True)

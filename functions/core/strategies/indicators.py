@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Sequence
 
-from functions.adapters.base import Candle
+from adapters.base import Candle
 
 
 def compute_ema_series(closes: Sequence[Decimal], period: int) -> list[Decimal | None]:

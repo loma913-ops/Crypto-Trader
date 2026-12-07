@@ -12,18 +12,18 @@ from backtest.fetch_candles import (
     load_cached_candles,
     load_cached_market_rules,
 )
-from functions.adapters.base import Candle, MarketRules
-from functions.config import AgentConfig, load_config
-from functions.core.risk import calculate_position_size, evaluate_circuit_breakers, floor_to_scale
-from functions.core.strategies.base import (
+from adapters.base import Candle, MarketRules
+from config import AgentConfig, load_config
+from core.risk import calculate_position_size, evaluate_circuit_breakers, floor_to_scale
+from core.strategies.base import (
     EntryCandidate,
     ExitSignal,
     RatchetSignal,
     TradingStrategy,
     rank_entry_candidates,
 )
-from functions.core.strategies.donchian_ema import DonchianEmaStrategy
-from functions.core.strategies.registry import build_strategy
+from core.strategies.donchian_ema import DonchianEmaStrategy
+from core.strategies.registry import build_strategy
 
 
 @dataclass

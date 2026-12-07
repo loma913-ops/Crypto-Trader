@@ -12,9 +12,14 @@ max_retry_delay_seconds = 30.0
 rate_limit_requests_per_second = 5.0
 rate_limit_burst = 5
 candles_per_page = 500
+recv_window_ms = 5000
+private_rate_limit_requests_per_second = 5.0
+private_rate_limit_burst = 5
+fee_estimate_pct = "0.002"
+wallet_sync_lookback_seconds = 3600
 
 [strategy]
-active_strategy = "donchian_ema"
+active_strategy = "supertrend_rsi"
 
 [strategy.common]
 atr_period = 14
@@ -53,7 +58,6 @@ rsi_min = "45"
 rsi_max = "80"
 require_fresh_flip = true
 
-
 [strategy.dual_ema_adx]
 trend_ema_period = 200
 fast_ema_period = 20
@@ -77,13 +81,93 @@ smart_order_retries = 3
 lock_ttl_seconds = 300
 confirm_nonce_ttl_seconds = 60
 
+[firebase]
+region = "europe-west4"
+schedule_cron = "1 0,4,8,12,16,20 * * *"
+schedule_timezone = "UTC"
+max_instances = 1
+cycle_timeout_seconds = 300
+webhook_timeout_seconds = 60
+memory_mb = 512
+exchange_secret_name = "EXCHANGE_SECRETS"
+ops_secret_name = "OPS_SECRETS"
+
+[paper]
+initial_capital_usdt = "400.00"
+taker_fee_pct = "0.002"
+slippage_pct = "0.002"
+
+[llm]
+model_id = "gemini-3.8-flash"
+temperature = 0.0
+timeout_seconds = 15
+max_output_tokens = 300
+rate_limit_requests_per_second = 0.5
+rate_limit_burst = 2
+max_retries = 1
+retry_backoff_seconds = 1.0
+max_retry_delay_seconds = 5.0
+max_rationale_chars = 500
+allowed_risk_flags = [
+    "EXCHANGE_INCIDENT",
+    "EXPLOIT_HACK",
+    "REGULATORY_SHOCK",
+    "STABLECOIN_DEPEG",
+    "DELISTING_RISK",
+]
+
+[news]
+lookback_hours = 24
+request_timeout_seconds = 10
+max_headlines_total = 15
+max_headline_chars = 240
+min_successful_feeds = 1
+rate_limit_requests_per_second = 2.0
+rate_limit_burst = 4
+global_keywords = ["USDT", "Tether", "Poloniex"]
+
+[news.asset_keywords]
+BTC = ["BTC", "Bitcoin"]
+ETH = ["ETH", "Ethereum"]
+SOL = ["SOL", "Solana"]
+LINK = ["LINK", "Chainlink"]
+
+[[news.feeds]]
+name = "CoinDesk"
+url = "https://www.coindesk.com/arc/outboundfeeds/rss/"
+
+[[news.feeds]]
+name = "Cointelegraph"
+url = "https://cointelegraph.com/rss"
+
+[[news.feeds]]
+name = "Decrypt"
+url = "https://decrypt.co/feed"
+
+[[news.feeds]]
+name = "The Block"
+url = "https://www.theblock.co/rss.xml"
+
+[telegram]
+api_base_url = "https://api.telegram.org"
+request_timeout_seconds = 10
+max_retries = 2
+retry_backoff_seconds = 1.0
+max_retry_delay_seconds = 10.0
+rate_limit_requests_per_second = 1.0
+rate_limit_burst = 5
+max_message_chars = 3800
+max_webhook_payload_bytes = 32768
+daily_heartbeat_utc_hour = 0
+llm_history_limit = 3
+
 [backtest]
 initial_capital_usdt = "400.00"
 taker_fee_pct = "0.002"
 slippage_pct = "0.002"
 history_days = 820
 candles_dir = "data/candles"
-report_path = "reports/stage1_summary.md"
+report_path = "reports/strategy_backtest_summary.md"
 walk_forward_train_bars = 1080
 walk_forward_test_bars = 540
 walk_forward_step_bars = 540

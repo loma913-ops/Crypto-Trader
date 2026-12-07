@@ -3,17 +3,17 @@
 from decimal import Decimal
 import pytest
 
-from functions.adapters.base import Candle
-from functions.config import DonchianEmaConfig, StrategyCommonConfig, load_config
-from functions.core.strategies.base import (
+from adapters.base import Candle
+from config import DonchianEmaConfig, StrategyCommonConfig, load_config
+from core.strategies.base import (
     EntryCandidate,
     ExitSignal,
     RatchetSignal,
     rank_entry_candidates,
 )
-from functions.core.strategies.donchian_ema import DonchianEmaStrategy
-from functions.core.strategies.indicators import compute_ema_series, compute_wilder_atr_series
-from functions.core.strategies.registry import build_strategy, list_registered_strategies
+from core.strategies.donchian_ema import DonchianEmaStrategy
+from core.strategies.indicators import compute_ema_series, compute_wilder_atr_series
+from core.strategies.registry import build_strategy, list_registered_strategies
 
 
 def _make_candle(idx: int, o: str, h: str, l: str, c: str) -> Candle:

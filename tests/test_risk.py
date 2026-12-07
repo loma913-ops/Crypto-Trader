@@ -2,9 +2,9 @@
 
 from decimal import Decimal
 
-from functions.adapters.base import MarketRules
-from functions.config import RiskConfig
-from functions.core.risk import (
+from adapters.base import MarketRules
+from config import RiskConfig
+from core.risk import (
     calculate_position_size,
     evaluate_circuit_breakers,
     floor_to_scale,

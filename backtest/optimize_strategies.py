@@ -15,7 +15,7 @@ from backtest.run_backtest import (
     compute_buy_and_hold_benchmark,
     run_simulation,
 )
-from functions.config import (
+from config import (
     AgentConfig,
     DonchianEmaConfig,
     DualEmaAdxConfig,
@@ -25,13 +25,13 @@ from functions.config import (
     SupertrendRsiConfig,
     load_config,
 )
-from functions.core.strategies.base import TradingStrategy
-from functions.core.strategies.donchian_ema import DonchianEmaStrategy
-from functions.core.strategies.dual_ema_adx import DualEmaAdxStrategy
-from functions.core.strategies.ichimoku import IchimokuStrategy
-from functions.core.strategies.keltner_breakout import KeltnerBreakoutStrategy
-from functions.core.strategies.registry import build_strategy
-from functions.core.strategies.supertrend_rsi import SupertrendRsiStrategy
+from core.strategies.base import TradingStrategy
+from core.strategies.donchian_ema import DonchianEmaStrategy
+from core.strategies.dual_ema_adx import DualEmaAdxStrategy
+from core.strategies.ichimoku import IchimokuStrategy
+from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from core.strategies.registry import build_strategy
+from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 
 @dataclass(frozen=True)

@@ -4,9 +4,9 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from functions.adapters.poloniex import ExchangeAPIError, PoloniexSpotAdapter
-from functions.config import ExchangeConfig
-from functions.ops.rate_limit import TokenBucketRateLimiter
+from adapters.poloniex import ExchangeAPIError, PoloniexSpotAdapter
+from config import ExchangeConfig
+from ops.rate_limit import TokenBucketRateLimiter
 
 
 class _FakeClock:
@@ -37,6 +37,11 @@ def _exchange_cfg() -> ExchangeConfig:
         rate_limit_requests_per_second=5.0,
         rate_limit_burst=5,
         candles_per_page=500,
+        recv_window_ms=5000,
+        private_rate_limit_requests_per_second=5.0,
+        private_rate_limit_burst=5,
+        fee_estimate_pct=Decimal("0.002"),
+        wallet_sync_lookback_seconds=3600,
     )
 
 
@@ -128,7 +133,7 @@ def test_poloniex_429_respects_retry_after_and_parses_responses() -> None:
     assert ob.best_bid == Decimal("100499.50")
     assert ob.best_ask == Decimal("100500.50")
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(ExchangeAPIError, match="Missing Poloniex API credentials"):
         adapter.get_balances()
 
 

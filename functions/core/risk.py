@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN
 
-from functions.adapters.base import MarketRules
-from functions.config import RiskConfig
+from adapters.base import MarketRules
+from config import RiskConfig
 
 
 @dataclass(frozen=True)

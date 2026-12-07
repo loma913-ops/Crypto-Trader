@@ -1,0 +1,23 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "runtime": "python313",
+      "predeploy": [
+        "uv run python scripts/prepare_deploy.py"
+      ],
+      "ignore": [
+        "__pycache__",
+        "*.pyc",
+        ".venv",
+        "venv",
+        "firebase-debug.log",
+        "firebase-debug.*.log"
+      ]
+    }
+  ]
+}

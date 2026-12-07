@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Protocol, Sequence
 
-from functions.adapters.base import Candle
-from functions.config import StrategyCommonConfig
+from adapters.base import Candle
+from config import StrategyCommonConfig
 
 
 @dataclass(frozen=True)

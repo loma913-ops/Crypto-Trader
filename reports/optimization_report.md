@@ -1,6 +1,6 @@
 # Anti-Overfitting Strategy Optimization Report
 
-- **Generated:** 2026-12-07 22:00 UTC
+- **Generated:** 2026-12-07 22:19 UTC
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), net-liquidation end valuation
 - **Train Window (70%):** `2024-10-20` to `2026-04-18` (3268 bars) | Equal-Weight B&H: `-15.73%` (MaxDD `61.25%`)
 - **Untouched Holdout Window (30%):** `2026-04-18` to `2026-12-07` (1401 bars) | Equal-Weight B&H: `-33.14%` (MaxDD `53.28%`)
@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `donchian_ema` | 25/27 (25 robust) | -0.22% (DD 12.8%) | `ema=250, ent=30, ext=10` | +15.81% / 14.9% / 1.29 | -2.17% / 14.8% / 0.91 / $-65.26 | **CAUTION (DEFENSIVE_ONLY)** |
 | `keltner_breakout` | 34/36 (34 robust) | -1.68% (DD 10.8%) | `t_ema=200, c_ema=20, up=2.0, ex=0.5` | +10.99% / 16.4% / 1.22 | -1.68% / 10.8% / 0.91 / $-59.84 | **CAUTION (DEFENSIVE_ONLY)** |
-| `supertrend_rsi` | 22/72 (22 robust) | +7.85% (DD 8.3%) | `t_ema=200, st=14x3.0, rsi=45-80` | +3.32% / 12.0% / 1.07 | +2.75% / 12.2% / 1.13 / $-55.53 | **PASS** |
+| `supertrend_rsi` | 22/72 (22 robust) | +2.75% (DD 12.2%) | `t_ema=200, st=14x3.0, rsi=45-80` | +3.32% / 12.0% / 1.07 | +2.75% / 12.2% / 1.13 / $-55.53 | **PASS** |
 | `dual_ema_adx` | 34/54 (34 robust) | -7.61% (DD 13.0%) | `t_ema=200, ema=15/55, adx>=25` | +10.64% / 11.9% / 1.25 | -8.30% / 13.0% / 0.59 / $-66.27 | **CAUTION (DEFENSIVE_ONLY)** |
 | `ichimoku` | 0/24 (0 robust) | -10.58% (DD 14.3%) | `crypto_20_60_120_30, fk=1, ch=1, ex=kumo_break` | -5.62% / 25.7% / 0.87 | -1.51% / 11.4% / 0.93 / $-57.31 | **FAIL (NO_ROBUST_PLATEAU)** |
 
@@ -41,7 +41,7 @@
 
 | Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | -2.95% (12.4%, PF 0.88, 58t) | +7.85% (8.3%, PF 1.74, 20t, $-31.77) | BASELINE |
+| *Current Config* | N/A | N/A | +3.32% (12.0%, PF 1.07, 68t) | +2.75% (12.2%, PF 1.13, 36t, $-55.53) | BASELINE |
 | `t_ema=200, st=14x3.0, rsi=45-80` | 0.15 | 86% (7) | +3.32% (12.0%, PF 1.07, 68t) | +2.75% (12.2%, PF 1.13, 36t, $-55.53) | PASS |
 | `t_ema=200, st=14x3.0, rsi=50-80` | 0.15 | 86% (7) | +3.32% (12.0%, PF 1.07, 68t) | +2.75% (12.2%, PF 1.13, 36t, $-55.53) | PASS |
 | `t_ema=200, st=10x3.0, rsi=45-80` | 0.15 | 83% (6) | +3.98% (13.1%, PF 1.10, 66t) | +5.16% (10.2%, PF 1.28, 35t, $-45.94) | PASS |

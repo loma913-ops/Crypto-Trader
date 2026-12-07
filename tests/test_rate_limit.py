@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import pytest
 
-from functions.ops.rate_limit import TokenBucketRateLimiter, parse_retry_after
+from ops.rate_limit import TokenBucketRateLimiter, parse_retry_after
 
 
 class _FakeClock:

@@ -1,6 +1,6 @@
 """Facade re-exporting pluggable strategy contracts, indicators, and registry."""
 
-from functions.core.strategies.base import (
+from core.strategies.base import (
     EntryCandidate,
     ExitSignal,
     RatchetSignal,
@@ -8,10 +8,10 @@ from functions.core.strategies.base import (
     evaluate_atr_ratchet,
     rank_entry_candidates,
 )
-from functions.core.strategies.donchian_ema import DonchianEmaStrategy
-from functions.core.strategies.dual_ema_adx import DualEmaAdxStrategy
-from functions.core.strategies.ichimoku import IchimokuStrategy, compute_ichimoku_components
-from functions.core.strategies.indicators import (
+from core.strategies.donchian_ema import DonchianEmaStrategy
+from core.strategies.dual_ema_adx import DualEmaAdxStrategy
+from core.strategies.ichimoku import IchimokuStrategy, compute_ichimoku_components
+from core.strategies.indicators import (
     compute_adx_series,
     compute_donchian_high,
     compute_donchian_low,
@@ -21,9 +21,9 @@ from functions.core.strategies.indicators import (
     compute_supertrend_series,
     compute_wilder_atr_series,
 )
-from functions.core.strategies.keltner_breakout import KeltnerBreakoutStrategy
-from functions.core.strategies.registry import build_strategy, list_registered_strategies
-from functions.core.strategies.supertrend_rsi import SupertrendRsiStrategy
+from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from core.strategies.registry import build_strategy, list_registered_strategies
+from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 __all__ = [
     "DonchianEmaStrategy",

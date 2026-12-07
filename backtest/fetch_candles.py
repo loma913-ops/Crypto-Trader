@@ -8,9 +8,9 @@ import json
 from pathlib import Path
 import time
 
-from functions.adapters.base import Candle, MarketRules
-from functions.adapters.poloniex import PoloniexSpotAdapter
-from functions.config import AgentConfig, load_config
+from adapters.base import Candle, MarketRules
+from adapters.poloniex import PoloniexSpotAdapter
+from config import AgentConfig, load_config
 
 
 def _candle_to_dict(c: Candle) -> dict[str, object]:

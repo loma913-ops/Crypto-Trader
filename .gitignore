@@ -1,8 +1,11 @@
 # Python / uv
 .venv/
+venv/
 __pycache__/
 *.py[cod]
 *.egg-info/
+build/
+dist/
 .pytest_cache/
 .ruff_cache/
 
@@ -14,8 +17,22 @@ data/candles/
 .env.*
 *.pem
 *.key
+*.local
 service-account*.json
+ops_secrets*.json
+exchange_secrets*.json
+*secret*.json
+*credentials*.json
 
 # IDE / OS
 .DS_Store
 Thumbs.db
+
+# Firebase deploy artifacts & debug logs
+functions/agent_config.toml
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+.firebase/

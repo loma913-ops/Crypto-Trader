@@ -6,9 +6,9 @@ from typing import Any, Sequence
 
 from backtest.fetch_candles import count_candle_gaps, fetch_symbol_history
 from backtest.run_backtest import run_simulation
-from functions.adapters.base import Candle, MarketRules
-from functions.config import load_config
-from functions.core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
+from adapters.base import Candle, MarketRules
+from config import load_config
+from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
 
 
 class _StubAdapter:

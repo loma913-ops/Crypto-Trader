@@ -125,6 +125,8 @@ class StopOrder:
     quantity: Decimal
     stop_price: Decimal
     state: str
+    fill_price: Decimal | None = None
+    fee_usdt: Decimal | None = None
 
 
 class ExchangeAdapter(Protocol):
@@ -210,6 +212,14 @@ class ExchangeAdapter(Protocol):
         """Cancel all resting orders for the given symbols or entire account."""
         ...
 
+    def cancel_all_stop_orders(self, symbols: Sequence[str] | None = None) -> None:
+        """Cancel all resting STOP orders for the given symbols or entire account."""
+        ...
+
     def list_open_stop_orders(self) -> list[StopOrder]:
         """List all currently active STOP orders."""
+        ...
+
+    def get_stop_order(self, smart_order_id: str) -> StopOrder | None:
+        """Fetch a single STOP order by smart_order_id, or None if not found."""
         ...

@@ -2,22 +2,22 @@
 
 from decimal import Decimal
 
-from functions.adapters.base import Candle
-from functions.config import (
+from adapters.base import Candle
+from config import (
     DualEmaAdxConfig,
     KeltnerBreakoutConfig,
     StrategyCommonConfig,
     SupertrendRsiConfig,
 )
-from functions.core.strategies.base import ExitSignal
-from functions.core.strategies.dual_ema_adx import DualEmaAdxStrategy
-from functions.core.strategies.indicators import (
+from core.strategies.base import ExitSignal
+from core.strategies.dual_ema_adx import DualEmaAdxStrategy
+from core.strategies.indicators import (
     compute_adx_series,
     compute_rsi_series,
     compute_supertrend_series,
 )
-from functions.core.strategies.keltner_breakout import KeltnerBreakoutStrategy
-from functions.core.strategies.supertrend_rsi import SupertrendRsiStrategy
+from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 
 def _bar(idx: int, o: str, h: str, l: str, c: str) -> Candle:

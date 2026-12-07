@@ -1,0 +1,100 @@
+// =============================================================================
+// Cloud Firestore Security Rules (Backend-Only Lockdown)
+// =============================================================================
+//
+// Architecture & Access Model:
+//   This project is a backend-only autonomous spot crypto trading agent running
+//   on Python 3.14 Cloud Run functions (2nd gen). All Firestore reads and
+//   writes are executed server-side via the Firebase Admin SDK using IAM
+//   service account credentials, which bypasses Firestore Security Rules.
+//
+//   There is NO client web or mobile SDK in this system. Every client SDK path
+//   (authenticated or unauthenticated) is strictly denied by default so that no
+//   external client, REST caller, or compromised browser session can read or
+//   mutate trading state, runtime controls, positions, or audit logs.
+//
+// =============================================================================
+// Assumed Data Model (Managed Exclusively by Firebase Admin SDK)
+// =============================================================================
+//
+// Document: config/runtime
+//   Mutable operational control document only (static params in agent_config.toml).
+//   Fields: mode (string: SHADOW | CANARY | LIVE), paused (bool), halted (bool),
+//           halt_reason (string), halt_type (string: NONE | FINANCIAL | OPERATIONAL),
+//           max_capital_override_usdt (number/null), revision (int),
+//           updatedAt (timestamp)
+//
+// Document: state/portfolio
+//   Live accounting, cashflow-adjusted HWM, and two-step Telegram confirmation state.
+//   Fields: equity_usdt (number), free_usdt (number), hwm_usdt (number),
+//           daily_baseline_usdt (number), daily_baseline_at (timestamp),
+//           last_wallet_sync_at (timestamp), consecutive_errors (int),
+//           pending_confirm_action (string: FLATTEN | RESUME_REANCHOR | NONE),
+//           pending_confirm_nonce (string/null),
+//           pending_confirm_started_at (timestamp/null),
+//           pending_confirm_duration_seconds (int/null),
+//           pending_confirm_expires_at (timestamp/null),
+//           revision (int), updatedAt (timestamp)
+//
+// Document: state/lock
+//   Transactional lease lock preventing overlapping cron, /sync, or /flatten runs.
+//   Fields: holder_id (string), startedAt (timestamp), durationSeconds (int),
+//           expiresAt (timestamp), revision (int), updatedAt (timestamp)
+//
+// Collection: positions/{symbol}
+//   Flat, bounded current position state per watchlist symbol.
+//   Fields: status (string: OPEN | FLAT), strategy_name (string), qty (number),
+//           entry_price (number), entry_at (timestamp), smart_order_id (string/null),
+//           stop_price (number), initial_stop_price (number),
+//           cooldown_until_candle_at (timestamp/null), revision (int),
+//           updatedAt (timestamp)
+//
+// Subcollection: positions/{symbol}/events/{event_id}
+//   Append-only historical ledger of trade lifecycles and position mutations.
+//   Fields: event_type (string: ENTRY_OPENED | STOP_RATCHETED | EXIT_TREND |
+//           EXIT_STOP_TRIGGERED | EXIT_FLATTEN | PARTIAL_FILL_DUST),
+//           strategy_name (string), exit_reason (string/null), qty (number),
+//           price (number), fee_usdt (number), realized_pnl_usdt (number/null),
+//           smart_order_id (string/null), client_order_id (string/null),
+//           createdAt (timestamp)
+//
+// Collection: cycles/{cycle_id}
+//   Audit log of every 4-hour strategy evaluation cycle.
+//   Fields: strategy_name (string), candle_close_at (timestamp), equity_usdt (number),
+//           signals (list), actions (list), errors (list), duration_ms (int),
+//           createdAt (timestamp)
+//
+// Collection: llm_decisions/{decision_id}
+//   Explainability and counterfactual replay dataset for LLM veto quality review.
+//   Fields: strategy_name (string), symbol (string), model_id (string),
+//           prompt_hash (string), feed_status (string), setup_json (string/map),
+//           headlines (list), decision (string), risk_flags (list),
+//           rationale (string), tokens_in (int), tokens_out (int),
+//           latency_ms (int), createdAt (timestamp)
+//
+// Collection: cashflows/{tx_id}
+//   Idempotent ledger preventing duplicate HWM adjustments from wallet activity.
+//   Fields: type (string: DEPOSIT | WITHDRAWAL), asset (string), amount (number),
+//           usdt_value (number), exchange_completed_at (timestamp),
+//           processedAt (timestamp)
+//
+// Document: paper_state/account
+//   Shadow Mode simulated account state managed by PaperAdapter via Admin SDK.
+//   Fields: equity_usdt (number), free_usdt (number), revision (int),
+//           updatedAt (timestamp)
+//
+// =============================================================================
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all client SDK reads (get, list) and writes (create, update, delete)
+    // across all collections, subcollections, and documents.
+    // Backend Cloud Run functions (2nd gen) access Firestore exclusively via
+    // the Firebase Admin SDK, which bypasses these client rules.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

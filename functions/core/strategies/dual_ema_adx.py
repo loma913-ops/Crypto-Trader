@@ -6,15 +6,15 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Sequence
 
-from functions.adapters.base import Candle
-from functions.config import DualEmaAdxConfig, StrategyCommonConfig
-from functions.core.strategies.base import (
+from adapters.base import Candle
+from config import DualEmaAdxConfig, StrategyCommonConfig
+from core.strategies.base import (
     EntryCandidate,
     ExitSignal,
     RatchetSignal,
     evaluate_atr_ratchet,
 )
-from functions.core.strategies.indicators import (
+from core.strategies.indicators import (
     compute_adx_series,
     compute_ema_series,
     compute_wilder_atr_series,

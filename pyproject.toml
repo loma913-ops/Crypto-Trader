@@ -8,6 +8,10 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "defusedxml>=0.7.1",
+    "firebase-admin>=7.8.0",
+    "firebase-functions>=0.7.0",
+    "google-genai>=3.7.0",
     "httpx>=0.28.1",
 ]
 
@@ -16,7 +20,20 @@ dev = [
     "pytest>=8.3.0",
 ]
 
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "functions/adapters",
+    "functions/core",
+    "functions/llm",
+    "functions/ops",
+]
+dev-mode-dirs = ["functions"]
+
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = ["functions", "."]
 testpaths = ["tests"]
 addopts = "-q"

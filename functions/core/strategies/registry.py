@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from functions.config import StrategyConfig
-from functions.core.strategies.base import TradingStrategy
-from functions.core.strategies.donchian_ema import DonchianEmaStrategy
-from functions.core.strategies.dual_ema_adx import DualEmaAdxStrategy
-from functions.core.strategies.ichimoku import IchimokuStrategy
-from functions.core.strategies.keltner_breakout import KeltnerBreakoutStrategy
-from functions.core.strategies.supertrend_rsi import SupertrendRsiStrategy
+from config import StrategyConfig
+from core.strategies.base import TradingStrategy
+from core.strategies.donchian_ema import DonchianEmaStrategy
+from core.strategies.dual_ema_adx import DualEmaAdxStrategy
+from core.strategies.ichimoku import IchimokuStrategy
+from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 
 def build_strategy(strategy_cfg: StrategyConfig, strategy_name: str | None = None) -> TradingStrategy:

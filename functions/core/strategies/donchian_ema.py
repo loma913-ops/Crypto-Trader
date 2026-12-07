@@ -6,15 +6,15 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Sequence
 
-from functions.adapters.base import Candle
-from functions.config import DonchianEmaConfig, StrategyCommonConfig
-from functions.core.strategies.base import (
+from adapters.base import Candle
+from config import DonchianEmaConfig, StrategyCommonConfig
+from core.strategies.base import (
     EntryCandidate,
     ExitSignal,
     RatchetSignal,
     evaluate_atr_ratchet,
 )
-from functions.core.strategies.indicators import (
+from core.strategies.indicators import (
     compute_donchian_high,
     compute_donchian_low,
     compute_ema_series,

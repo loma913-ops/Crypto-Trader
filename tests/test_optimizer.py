@@ -9,7 +9,7 @@ from backtest.optimize_strategies import (
     score_plateau_candidates,
 )
 from backtest.run_backtest import BacktestSummary
-from functions.config import load_config
+from config import load_config
 
 
 def _summary(

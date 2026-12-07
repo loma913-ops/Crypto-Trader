@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+import math
 import os
 from pathlib import Path
 import tomllib
@@ -41,6 +42,11 @@ class ExchangeConfig:
     rate_limit_requests_per_second: float
     rate_limit_burst: int
     candles_per_page: int
+    recv_window_ms: int
+    private_rate_limit_requests_per_second: float
+    private_rate_limit_burst: int
+    fee_estimate_pct: Decimal
+    wallet_sync_lookback_seconds: int
 
 
 @dataclass(frozen=True)
@@ -271,6 +277,88 @@ class OptimizerConfig:
 
 
 @dataclass(frozen=True)
+class FirebaseConfig:
+    """Firebase Cloud Functions 2nd gen runtime, schedule, and secret names."""
+
+    region: str
+    schedule_cron: str
+    schedule_timezone: str
+    max_instances: int
+    cycle_timeout_seconds: int
+    webhook_timeout_seconds: int
+    memory_mb: int
+    exchange_secret_name: str
+    ops_secret_name: str
+
+
+@dataclass(frozen=True)
+class PaperConfig:
+    """Shadow-mode PaperAdapter simulation capital and execution assumptions."""
+
+    initial_capital_usdt: Decimal
+    taker_fee_pct: Decimal
+    slippage_pct: Decimal
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    """Gemini Developer API veto gate model, rate limit, and bounds."""
+
+    model_id: str
+    temperature: float
+    timeout_seconds: int
+    max_output_tokens: int
+    rate_limit_requests_per_second: float
+    rate_limit_burst: int
+    max_retries: int
+    retry_backoff_seconds: float
+    max_retry_delay_seconds: float
+    max_rationale_chars: int
+    allowed_risk_flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NewsFeedConfig:
+    """Single curated RSS/Atom news feed definition."""
+
+    name: str
+    url: str
+
+
+@dataclass(frozen=True)
+class NewsConfig:
+    """Keyless RSS news aggregation and local keyword filtering rules."""
+
+    lookback_hours: int
+    request_timeout_seconds: int
+    max_headlines_total: int
+    max_headline_chars: int
+    min_successful_feeds: int
+    rate_limit_requests_per_second: float
+    rate_limit_burst: int
+    global_keywords: tuple[str, ...]
+    asset_keywords: dict[str, tuple[str, ...]]
+    feeds: tuple[NewsFeedConfig, ...]
+
+
+@dataclass(frozen=True)
+class TelegramConfig:
+    """Telegram Bot API outbound client and webhook security limits."""
+
+    api_base_url: str
+    request_timeout_seconds: int
+    max_retries: int
+    retry_backoff_seconds: float
+    max_retry_delay_seconds: float
+    rate_limit_requests_per_second: float
+    rate_limit_burst: int
+    max_message_chars: int
+    max_webhook_payload_bytes: int
+    daily_heartbeat_utc_hour: int
+    llm_history_limit: int
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     """Top-level validated configuration container."""
 
@@ -278,6 +366,11 @@ class AgentConfig:
     strategy: StrategyConfig
     risk: RiskConfig
     execution: ExecutionConfig
+    firebase: FirebaseConfig
+    paper: PaperConfig
+    llm: LlmConfig
+    news: NewsConfig
+    telegram: TelegramConfig
     backtest: BacktestConfig
     comparison: ComparisonConfig
     optimizer: OptimizerConfig
@@ -327,19 +420,31 @@ def _req_int(
     return val
 
 
+def _req_url(table: dict[str, Any], section: str, key: str) -> str:
+    val = _req_str(table, section, key)
+    if not (val.startswith("https://") or val.startswith("http://")):
+        raise ConfigError(f"Config key {section}.{key} must be an http(s) URL, got {val!r}")
+    return val
+
+
 def _req_float(
     table: dict[str, Any],
     section: str,
     key: str,
     *,
     min_val: float | None = None,
+    max_val: float | None = None,
 ) -> float:
     val = _require_key(table, section, key)
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ConfigError(f"Config key {section}.{key} must be a number")
     result = float(val)
+    if not math.isfinite(result):
+        raise ConfigError(f"Config key {section}.{key} must be finite, got {result}")
     if min_val is not None and result < min_val:
         raise ConfigError(f"Config key {section}.{key} must be >= {min_val}, got {result}")
+    if max_val is not None and result > max_val:
+        raise ConfigError(f"Config key {section}.{key} must be <= {max_val}, got {result}")
     return result
 
 
@@ -462,11 +567,14 @@ def _parse_ichimoku_config(table: dict[str, Any], section: str) -> IchimokuConfi
 
 
 def default_config_path() -> Path:
-    """Resolve the config file path from env var or repository config directory."""
+    """Resolve the config file path from env var, local repo config dir, or Cloud Run bundle."""
     env_path = os.environ.get("CRYPTO_AGENT_CONFIG_PATH")
     if env_path:
         return Path(env_path)
-    return Path(__file__).resolve().parent.parent / "config" / "agent_config.toml"
+    repo_path = Path(__file__).resolve().parent.parent / "config" / "agent_config.toml"
+    if repo_path.is_file():
+        return repo_path
+    return Path(__file__).resolve().parent / "agent_config.toml"
 
 
 def load_config(config_path: str | Path | None = None) -> AgentConfig:
@@ -491,6 +599,11 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     st_dual_ema_tbl = _require_section(st_tbl, "dual_ema_adx")
     rk_tbl = _require_section(raw, "risk")
     exec_tbl = _require_section(raw, "execution")
+    fb_tbl = _require_section(raw, "firebase")
+    paper_tbl = _require_section(raw, "paper")
+    llm_tbl = _require_section(raw, "llm")
+    news_tbl = _require_section(raw, "news")
+    tg_tbl = _require_section(raw, "telegram")
     bt_tbl = _require_section(raw, "backtest")
     cmp_tbl = _require_section(raw, "comparison")
     opt_tbl = _require_section(raw, "optimizer")
@@ -520,6 +633,17 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         rate_limit_burst=_req_int(ex_tbl, "exchange", "rate_limit_burst", min_val=1),
         candles_per_page=_req_int(ex_tbl, "exchange", "candles_per_page", min_val=1, max_val=500),
+        recv_window_ms=_req_int(ex_tbl, "exchange", "recv_window_ms", min_val=100, max_val=60000),
+        private_rate_limit_requests_per_second=_req_float(
+            ex_tbl, "exchange", "private_rate_limit_requests_per_second", min_val=0.001
+        ),
+        private_rate_limit_burst=_req_int(ex_tbl, "exchange", "private_rate_limit_burst", min_val=1),
+        fee_estimate_pct=_req_decimal(
+            ex_tbl, "exchange", "fee_estimate_pct", ge=Decimal("0"), lt=Decimal("0.1")
+        ),
+        wallet_sync_lookback_seconds=_req_int(
+            ex_tbl, "exchange", "wallet_sync_lookback_seconds", min_val=0, max_val=86400
+        ),
     )
 
     active_strategy = _req_str(st_tbl, "strategy", "active_strategy")
@@ -625,6 +749,106 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         smart_order_retries=_req_int(exec_tbl, "execution", "smart_order_retries", min_val=0),
         lock_ttl_seconds=_req_int(exec_tbl, "execution", "lock_ttl_seconds", min_val=30),
         confirm_nonce_ttl_seconds=_req_int(exec_tbl, "execution", "confirm_nonce_ttl_seconds", min_val=10),
+    )
+
+    valid_memory_mb = {128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768}
+    memory_mb = _req_int(fb_tbl, "firebase", "memory_mb", min_val=128)
+    if memory_mb not in valid_memory_mb:
+        raise ConfigError(
+            f"firebase.memory_mb must be one of {sorted(valid_memory_mb)}, got {memory_mb}"
+        )
+    firebase = FirebaseConfig(
+        region=_req_str(fb_tbl, "firebase", "region"),
+        schedule_cron=_req_str(fb_tbl, "firebase", "schedule_cron"),
+        schedule_timezone=_req_str(fb_tbl, "firebase", "schedule_timezone"),
+        max_instances=_req_int(fb_tbl, "firebase", "max_instances", min_val=1, max_val=10),
+        cycle_timeout_seconds=_req_int(fb_tbl, "firebase", "cycle_timeout_seconds", min_val=30, max_val=3600),
+        webhook_timeout_seconds=_req_int(fb_tbl, "firebase", "webhook_timeout_seconds", min_val=5, max_val=540),
+        memory_mb=memory_mb,
+        exchange_secret_name=_req_str(fb_tbl, "firebase", "exchange_secret_name"),
+        ops_secret_name=_req_str(fb_tbl, "firebase", "ops_secret_name"),
+    )
+
+    paper = PaperConfig(
+        initial_capital_usdt=_req_decimal(paper_tbl, "paper", "initial_capital_usdt", gt=Decimal("0")),
+        taker_fee_pct=_req_decimal(paper_tbl, "paper", "taker_fee_pct", ge=Decimal("0"), lt=Decimal("0.1")),
+        slippage_pct=_req_decimal(paper_tbl, "paper", "slippage_pct", ge=Decimal("0"), lt=Decimal("0.1")),
+    )
+
+    llm = LlmConfig(
+        model_id=_req_str(llm_tbl, "llm", "model_id"),
+        temperature=_req_float(llm_tbl, "llm", "temperature", min_val=0.0, max_val=2.0),
+        timeout_seconds=_req_int(llm_tbl, "llm", "timeout_seconds", min_val=1, max_val=120),
+        max_output_tokens=_req_int(llm_tbl, "llm", "max_output_tokens", min_val=64, max_val=4096),
+        rate_limit_requests_per_second=_req_float(
+            llm_tbl, "llm", "rate_limit_requests_per_second", min_val=0.001
+        ),
+        rate_limit_burst=_req_int(llm_tbl, "llm", "rate_limit_burst", min_val=1),
+        max_retries=_req_int(llm_tbl, "llm", "max_retries", min_val=0, max_val=5),
+        retry_backoff_seconds=_req_float(llm_tbl, "llm", "retry_backoff_seconds", min_val=0.0),
+        max_retry_delay_seconds=_req_float(llm_tbl, "llm", "max_retry_delay_seconds", min_val=0.0),
+        max_rationale_chars=_req_int(llm_tbl, "llm", "max_rationale_chars", min_val=50, max_val=2000),
+        allowed_risk_flags=_req_str_list(llm_tbl, "llm", "allowed_risk_flags"),
+    )
+
+    news_kw_tbl = _require_section(news_tbl, "asset_keywords")
+    asset_keywords: dict[str, tuple[str, ...]] = {}
+    for sym in watchlist:
+        base_asset = sym.removesuffix(expected_suffix)
+        asset_keywords[base_asset] = _req_str_list(news_kw_tbl, "news.asset_keywords", base_asset)
+
+    raw_feeds = _require_key(news_tbl, "news", "feeds")
+    if not isinstance(raw_feeds, list) or not raw_feeds:
+        raise ConfigError("news.feeds must be a non-empty list of feed tables")
+    feeds: list[NewsFeedConfig] = []
+    for idx, feed_tbl in enumerate(raw_feeds):
+        if not isinstance(feed_tbl, dict):
+            raise ConfigError(f"news.feeds[{idx}] must be a table")
+        sec = f"news.feeds[{idx}]"
+        feeds.append(
+            NewsFeedConfig(
+                name=_req_str(feed_tbl, sec, "name"),
+                url=_req_url(feed_tbl, sec, "url"),
+            )
+        )
+    min_successful_feeds = _req_int(news_tbl, "news", "min_successful_feeds", min_val=1)
+    if min_successful_feeds > len(feeds):
+        raise ConfigError(
+            f"news.min_successful_feeds ({min_successful_feeds}) cannot exceed len(news.feeds) ({len(feeds)})"
+        )
+    news = NewsConfig(
+        lookback_hours=_req_int(news_tbl, "news", "lookback_hours", min_val=1, max_val=168),
+        request_timeout_seconds=_req_int(news_tbl, "news", "request_timeout_seconds", min_val=1, max_val=60),
+        max_headlines_total=_req_int(news_tbl, "news", "max_headlines_total", min_val=1, max_val=100),
+        max_headline_chars=_req_int(news_tbl, "news", "max_headline_chars", min_val=40, max_val=1000),
+        min_successful_feeds=min_successful_feeds,
+        rate_limit_requests_per_second=_req_float(
+            news_tbl, "news", "rate_limit_requests_per_second", min_val=0.001
+        ),
+        rate_limit_burst=_req_int(news_tbl, "news", "rate_limit_burst", min_val=1),
+        global_keywords=_req_str_list(news_tbl, "news", "global_keywords"),
+        asset_keywords=asset_keywords,
+        feeds=tuple(feeds),
+    )
+
+    telegram = TelegramConfig(
+        api_base_url=_req_url(tg_tbl, "telegram", "api_base_url").rstrip("/"),
+        request_timeout_seconds=_req_int(tg_tbl, "telegram", "request_timeout_seconds", min_val=1, max_val=60),
+        max_retries=_req_int(tg_tbl, "telegram", "max_retries", min_val=0, max_val=5),
+        retry_backoff_seconds=_req_float(tg_tbl, "telegram", "retry_backoff_seconds", min_val=0.0),
+        max_retry_delay_seconds=_req_float(tg_tbl, "telegram", "max_retry_delay_seconds", min_val=0.0),
+        rate_limit_requests_per_second=_req_float(
+            tg_tbl, "telegram", "rate_limit_requests_per_second", min_val=0.001
+        ),
+        rate_limit_burst=_req_int(tg_tbl, "telegram", "rate_limit_burst", min_val=1),
+        max_message_chars=_req_int(tg_tbl, "telegram", "max_message_chars", min_val=200, max_val=4096),
+        max_webhook_payload_bytes=_req_int(
+            tg_tbl, "telegram", "max_webhook_payload_bytes", min_val=1024, max_val=1048576
+        ),
+        daily_heartbeat_utc_hour=_req_int(
+            tg_tbl, "telegram", "daily_heartbeat_utc_hour", min_val=-1, max_val=23
+        ),
+        llm_history_limit=_req_int(tg_tbl, "telegram", "llm_history_limit", min_val=1, max_val=20),
     )
 
     backtest = BacktestConfig(
@@ -795,6 +1019,11 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         strategy=strategy,
         risk=risk,
         execution=execution,
+        firebase=firebase,
+        paper=paper,
+        llm=llm,
+        news=news,
+        telegram=telegram,
         backtest=backtest,
         comparison=comparison,
         optimizer=optimizer,

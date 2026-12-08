@@ -8,8 +8,9 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 - [2. Architecture Overview](#2-architecture-overview)
 - [3. Repository Structure](#3-repository-structure)
 - [4. Stage 1 Quickstart & Strategy Comparison](#4-stage-1-quickstart--strategy-comparison)
-- [5. Stage 2 Deployment & Secrets Runbook](#5-stage-2-deployment--secrets-runbook)
-- [6. Roadmap](#6-roadmap)
+- [5. Risk Configuration & Profiles](#5-risk-configuration--profiles)
+- [6. Stage 2 Deployment & Secrets Runbook](#6-stage-2-deployment--secrets-runbook)
+- [7. Roadmap](#7-roadmap)
 
 ## 1. Key Features
 
@@ -110,31 +111,31 @@ Crypto-Trader/
 uv sync
 ```
 
-2. Run the full unit and integration test suite:
+1. Run the full unit and integration test suite:
 
 ```powershell
 uv run pytest
 ```
 
-3. Download 2+ years of Poloniex 4-hour candles and live `/markets` rules into `data/candles/` (gitignored):
+1. Download 2+ years of Poloniex 4-hour candles and live `/markets` rules into `data/candles/` (gitignored):
 
 ```powershell
 uv run python -m backtest.fetch_candles
 ```
 
-4. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md`):
+1. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md`):
 
 ```powershell
 uv run python -m backtest.run_backtest
 ```
 
-5. Compare all registered strategies side-by-side (writes `reports/strategy_comparison.md`):
+1. Compare all registered strategies side-by-side (writes `reports/strategy_comparison.md`):
 
 ```powershell
 uv run python -m backtest.compare_strategies
 ```
 
-6. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`):
+1. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`):
 
 ```powershell
 uv run python -m backtest.optimize_strategies
@@ -142,18 +143,48 @@ uv run python -m backtest.optimize_strategies
 
 To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
 
-## 5. Stage 2 Deployment & Secrets Runbook
+## 5. Risk Configuration & Profiles
+
+Position sizing and portfolio circuit breakers are configured under `[risk]` in `config/agent_config.toml` and enforced by `functions/core/risk.py`.
+
+### Parameter Reference
+
+- **`risk_per_trade_pct`:** Maximum share of effective equity risked per trade if the initial `3.0 * ATR(14)` stop-loss is hit (wider stops automatically produce smaller position sizes).
+- **`max_asset_notional_pct`:** Hard cap on the notional size of any single position as a fraction of effective equity.
+- **`min_quote_reserve_pct`:** Minimum share of effective equity kept uninvested in `USDT` (new entries only spend free `USDT` above this reserve, after setting aside estimated entry fees).
+- **`min_notional_buffer_multiplier`:** Safety multiplier above Poloniex's `minAmount` (`1.05` requires at least `$1.05` on a `$1.00` minimum) to avoid orders that become untradable dust after fees or rounding.
+- **`daily_loss_halt_pct`:** Equity drop from the daily baseline that triggers a `FINANCIAL` halt (`HALTED_SOFT`), requiring `/resume confirm <nonce>` in Telegram.
+- **`max_drawdown_halt_pct`:** Equity drop from the portfolio High-Water Mark (`hwm_usdt`, adjusted for manual cashflows) that triggers a `FINANCIAL` halt (`HALTED_SOFT`).
+- **`max_consecutive_errors`:** Number of consecutive cycle/API/reconciliation errors that triggers an `OPERATIONAL` halt (`HALTED_SOFT`).
+
+### Risk Profiles
+
+Copy one of the profiles below into `[risk]` in `config/agent_config.toml` to adjust risk appetite (then re-run `uv run pytest` and `uv run python -m backtest.run_backtest` to verify behavior before deploying):
+
+| Setting | Conservative (Default) | Moderate-Aggressive | High-Risk (Concentrated) |
+| :--- | :--- | :--- | :--- |
+| `risk_per_trade_pct` | `"0.010"` (1.0%) | `"0.020"` (2.0%) | `"0.035"` (3.5%) |
+| `max_asset_notional_pct` | `"0.25"` (25%) | `"0.35"` (35%) | `"0.50"` (50%) |
+| `min_quote_reserve_pct` | `"0.15"` (15%) | `"0.10"` (10%) | `"0.05"` (5%) |
+| `min_notional_buffer_multiplier` | `"1.05"` | `"1.05"` (keep) | `"1.05"` (keep) |
+| `daily_loss_halt_pct` | `"0.05"` (5%) | `"0.08"` (8%) | `"0.12"` (12%) |
+| `max_drawdown_halt_pct` | `"0.15"` (15%) | `"0.25"` (25%) | `"0.35"` (35%) |
+| `max_consecutive_errors` | `3` | `3` (keep) | `3` (keep) |
+
+> **Note:** When increasing `risk_per_trade_pct` and `max_asset_notional_pct`, widen `daily_loss_halt_pct` and `max_drawdown_halt_pct` proportionally so normal volatility does not repeatedly trip `HALTED_SOFT`. Keep `min_notional_buffer_multiplier` and `max_consecutive_errors` unchanged, as they are execution and API safety guards rather than risk-appetite controls.
+
+## 6. Stage 2 Deployment & Secrets Runbook
 
 Stage 2 deploys to Firebase Blaze (`crypto-trader-bot-drh`) in `europe-west4` (non-US region to avoid Poloniex geo-blocking) with `config/runtime.mode = "SHADOW"`, where `PaperAdapter` runs 100% isolated on virtual equity and private Poloniex writes remain disabled.
 
-### 5.1 Project Infrastructure (Provisioned)
+### 6.1 Project Infrastructure (Provisioned)
 
 1. **Firebase & GCP Project:** `crypto-trader-bot-drh` linked to Cloud Billing (Blaze) in `.firebaserc`.
 2. **Firestore Database:** `(default)` Native Mode (`standard`) in **`europe-west4`**.
 3. **Billing Guardrails:** Monthly budget alert (`5 EUR`) with thresholds at `40%` (`2 EUR`), `100%` (`5 EUR`), and `100%` forecasted spend.
 4. **Artifact Registry Cleanup:** `gcf-artifacts` in `europe-west4` configured via `config/gcf_artifacts_cleanup_policy.json` (retains the 3 most recent images and deletes older images after 1 day).
 
-### 5.2 Secret Manager Setup (`OPS_SECRETS` & `EXCHANGE_SECRETS`)
+### 6.2 Secret Manager Setup (`OPS_SECRETS` & `EXCHANGE_SECRETS`)
 
 Both secret containers exist in Secret Manager (`EXCHANGE_SECRETS` Version 1 is `{}` for `SHADOW` mode). Before deploying, populate `OPS_SECRETS` Version 1 in Google Cloud Console (or via `gcloud secrets versions add`) with:
 
@@ -175,7 +206,7 @@ uv run python -c "import secrets; print(secrets.token_hex(32))"
 
 When promoting to Stage 3 `CANARY`, add a new version to `EXCHANGE_SECRETS` containing your **withdrawal-disabled** Poloniex Spot API credentials (`poloniex_api_key`, `poloniex_api_secret`).
 
-### 5.3 Bootstrap, Deploy & Register Webhook
+### 6.3 Bootstrap, Deploy & Register Webhook
 
 1. **Bootstrap Firestore** (one-time idempotent seed for `config/runtime`, `state/portfolio`, `paper_state/account`, and `FLAT` `positions/{symbol}`):
 
@@ -183,7 +214,7 @@ When promoting to Stage 3 `CANARY`, add a new version to `EXCHANGE_SECRETS` cont
 uv run python scripts/bootstrap_firestore.py --project crypto-trader-bot-drh
 ```
 
-2. **Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
+1. **Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
 
 ```powershell
 firebase deploy --only firestore:rules,functions --project crypto-trader-bot-drh
@@ -191,7 +222,7 @@ firebase deploy --only firestore:rules,functions --project crypto-trader-bot-drh
 
 (`firebase.json` runs `uv run python scripts/prepare_deploy.py` automatically during `predeploy` to validate `config/agent_config.toml`, bundle `functions/agent_config.toml`, and export `functions/requirements.txt`.)
 
-3. **Register the Telegram Bot webhook** using the deployed `telegram_webhook` HTTPS URL printed by `firebase deploy` and the `telegram_webhook_secret` stored in `OPS_SECRETS`:
+1. **Register the Telegram Bot webhook** using the deployed `telegram_webhook` HTTPS URL printed by `firebase deploy` and the `telegram_webhook_secret` stored in `OPS_SECRETS`:
 
 ```powershell
 curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
@@ -199,9 +230,9 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
   -d '{"url":"https://europe-west4-crypto-trader-bot-drh.cloudfunctions.net/telegram_webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
 ```
 
-4. **Verify live operation:** Send `/status`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `1 0,4,8,12,16,20 * * *` UTC.
+1. **Verify live operation:** Send `/status`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `1 0,4,8,12,16,20 * * *` UTC.
 
-### 5.4 Pre-Stage 3 Read-Only Poloniex Verification
+### 6.4 Pre-Stage 3 Read-Only Poloniex Verification
 
 Before switching `config/runtime.mode` from `"SHADOW"` to `"CANARY"`, verify your withdrawal-disabled Poloniex API key (private order writes are hard-blocked):
 
@@ -210,7 +241,7 @@ $env:EXCHANGE_SECRETS = '{"poloniex_api_key":"...","poloniex_api_secret":"..."}'
 uv run python scripts/verify_poloniex_readonly.py --days 14
 ```
 
-## 6. Roadmap
+## 7. Roadmap
 
 - **Stage 1 (Complete):** Pluggable 5-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Poloniex public adapter, strategy comparison framework, unit tests, and historical validation.
 - **Stage 2 (Implemented; Pending Live Soak):** Firebase Cloud Functions (2nd gen, `europe-west4`), backend-only Firestore store and `firestore.rules`, `gemini-3.8-flash` veto gate, `defusedxml` RSS/venue health aggregator, conservative `PaperAdapter`, authenticated Telegram webhook, and deploy/bootstrap CLI scripts.

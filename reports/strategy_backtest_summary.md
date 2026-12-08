@@ -1,6 +1,6 @@
 # Stage 1 Validation & Feasibility Summary
 
-- **Generated:** 2026-12-07 22:40 UTC
+- **Generated:** 2026-12-08 00:23 UTC
 - **Active Strategy:** `supertrend_rsi`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation
 - **Data Window:** 2024-10-12 08:00 UTC to 2026-12-07 16:00 UTC (4719 evaluated 4h bars; gaps detected: `0`)
@@ -23,23 +23,23 @@
 
 | Metric | Value |
 | --- | --- |
-| Initial Capital | $400.00 |
-| Final Net-Liquidation Equity | $421.72 |
+| Initial Capital | $4000.00 |
+| Final Net-Liquidation Equity | $4217.01 |
 | Total Return | +5.43% (vs. Equal-Weight B&H -38.89%) |
-| CAGR | +2.49% |
+| CAGR | +2.48% |
 | Max Drawdown | 17.86% (vs. Equal-Weight B&H 71.55%) |
 | Calmar Ratio | 0.14 |
 | Total Closed Trades | 109 (Open at end: 0) |
 | Win Rate | 34.9% |
 | Profit Factor | 1.10 |
-| Expectancy | $+0.20 / trade |
-| Closed PnL / Top-3 Trades / Excl. Top-3 | $+21.72 / $+69.71 / $-47.99 |
+| Expectancy | $+1.99 / trade |
+| Closed PnL / Top-3 Trades / Excl. Top-3 | $+217.01 / $+697.17 / $-480.16 |
 | Live Circuit-Breaker Breaches (Daily 5% / DD 15%) | 0 / 1 |
 | Trades by Symbol | {'BTC_USDT': 34, 'ETH_USDT': 25, 'SOL_USDT': 22, 'LINK_USDT': 28} |
 | Skipped (< minAmount) | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} |
 | Skipped (Reserve) | 0 |
 
-## 5. Sub-$500 `minAmount` & Canary Capital Feasibility
+## 3. Sub-$500 `minAmount` & Canary Capital Feasibility
 
 | Capital (USDT) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |
 | --- | --- | --- | --- | --- |

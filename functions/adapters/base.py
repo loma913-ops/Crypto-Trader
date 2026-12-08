@@ -7,6 +7,14 @@ from decimal import Decimal
 from typing import Protocol, Sequence
 
 
+def validate_order_side(side: str) -> str:
+    """Normalize and validate an order side ('BUY' or 'SELL')."""
+    norm_side = side.strip().upper()
+    if norm_side not in {"BUY", "SELL"}:
+        raise ValueError(f"Unsupported order side: {side!r}")
+    return norm_side
+
+
 def split_symbol(symbol: str, quote_currency: str) -> tuple[str, str]:
     """Split a spot symbol like 'BTC_USDT' into uppercase (base_asset, quote_asset)."""
     norm_symbol = symbol.strip().upper()
@@ -197,7 +205,7 @@ class ExchangeAdapter(Protocol):
         quantity: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        """Submit an urgent MARKET order."""
+        """Submit an urgent MARKET order (SELL uses base quantity; BUY uses quote amount)."""
         ...
 
     def create_stop_order(

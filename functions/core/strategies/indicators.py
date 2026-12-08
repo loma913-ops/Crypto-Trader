@@ -143,6 +143,8 @@ def compute_supertrend_series(
     candles: Sequence[Candle],
     atr_period: int,
     multiplier: Decimal,
+    *,
+    atrs: Sequence[Decimal | None] | None = None,
 ) -> tuple[list[Decimal | None], list[int | None]]:
     """Compute strictly causal Supertrend line and direction (+1 bullish, -1 bearish)."""
     if multiplier <= Decimal("0"):
@@ -150,7 +152,12 @@ def compute_supertrend_series(
     n = len(candles)
     lines: list[Decimal | None] = [None] * n
     directions: list[int | None] = [None] * n
-    atrs = compute_wilder_atr_series(candles, atr_period)
+    if atrs is not None:
+        if len(atrs) != n:
+            raise ValueError(f"Precomputed ATR length {len(atrs)} does not match candle count {n}")
+        atr_series = atrs
+    else:
+        atr_series = compute_wilder_atr_series(candles, atr_period)
 
     two = Decimal("2")
     prev_final_upper: Decimal | None = None
@@ -158,7 +165,7 @@ def compute_supertrend_series(
     prev_dir: int | None = None
 
     for idx in range(n):
-        atr_val = atrs[idx]
+        atr_val = atr_series[idx]
         if atr_val is None:
             continue
 

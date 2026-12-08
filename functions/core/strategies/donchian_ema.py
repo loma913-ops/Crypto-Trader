@@ -70,7 +70,12 @@ class DonchianEmaStrategy:
         has_open_position: bool,
         cooldown_remaining_bars: int,
     ) -> EntryCandidate | None:
-        if has_open_position or cooldown_remaining_bars > 0:
+        if (
+            has_open_position
+            or cooldown_remaining_bars > 0
+            or bar_index < 0
+            or bar_index >= len(candles)
+        ):
             return None
 
         ema_val = prepared.emas[bar_index]
@@ -114,6 +119,8 @@ class DonchianEmaStrategy:
         current_stop_price: Decimal,
         tick_size: Decimal,
     ) -> ExitSignal | RatchetSignal | None:
+        if bar_index < 0 or bar_index >= len(candles):
+            return None
         close = candles[bar_index].close
         prior_low = compute_donchian_low(candles, bar_index, self._params.donchian_exit_lookback)
         if prior_low is not None and close < prior_low:
@@ -132,3 +139,22 @@ class DonchianEmaStrategy:
             tick_size=tick_size,
             common_cfg=self._common,
         )
+
+    def is_regime_bullish(
+        self,
+        *,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: DonchianEmaPrepared,
+    ) -> bool:
+        if bar_index < 0 or bar_index >= len(candles):
+            return False
+        ema_val = prepared.emas[bar_index]
+        if ema_val is None:
+            return False
+        return candles[bar_index].close > ema_val
+
+    def stop_atr_at(self, prepared: DonchianEmaPrepared, bar_index: int) -> Decimal | None:
+        if bar_index < 0 or bar_index >= len(prepared.atrs):
+            return None
+        return prepared.atrs[bar_index]

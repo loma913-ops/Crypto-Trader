@@ -14,6 +14,9 @@ from backtest.run_backtest import (
     BacktestSummary,
     align_candles,
     compute_buy_and_hold_benchmark,
+    format_timeframe_label,
+    load_regime_candles_if_enabled,
+    resolve_aligned_start_bar,
     run_simulation,
 )
 from config import AgentConfig, ComparisonConfig, load_config
@@ -94,6 +97,7 @@ def evaluate_strategy_fairly(
     market_rules: dict[str, MarketRules],
     aligned_start_bar: int,
     total_bars: int,
+    regime_candles_by_symbol: dict[str, list[Candle]] | None = None,
 ) -> StrategyEvaluation:
     """Evaluate a strategy over the exact aligned full window and identical rolling windows."""
     summary = run_simulation(
@@ -103,6 +107,7 @@ def evaluate_strategy_fairly(
         market_rules=market_rules,
         initial_capital_usdt=cfg.backtest.initial_capital_usdt,
         start_bar_offset=aligned_start_bar,
+        regime_candles_by_symbol=regime_candles_by_symbol,
     )
 
     oos_folds: list[BacktestSummary] = []
@@ -118,6 +123,7 @@ def evaluate_strategy_fairly(
                 initial_capital_usdt=cfg.backtest.initial_capital_usdt,
                 start_bar_offset=cursor,
                 end_bar_offset=fold_end,
+                regime_candles_by_symbol=regime_candles_by_symbol,
             )
         )
         cursor += cfg.backtest.walk_forward_step_bars
@@ -151,7 +157,8 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         sym: load_cached_candles(cfg.backtest.candles_dir, sym, cfg.exchange.candle_interval)
         for sym in cfg.exchange.watchlist
     }
-    common_ts, _ = align_candles(candles_by_symbol)
+    regime_candles_by_symbol = load_regime_candles_if_enabled(cfg)
+    common_ts, index_by_sym = align_candles(candles_by_symbol)
     total_bars = len(common_ts)
 
     primary_strategies: list[tuple[str, TradingStrategy]] = [
@@ -165,8 +172,16 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         for preset in cfg.comparison.ichimoku_presets
     ]
 
-    aligned_start_bar = max(
+    max_warmup = max(
         s.warmup_bars for _, s in (primary_strategies + ichimoku_variants)
+    )
+    aligned_start_bar = resolve_aligned_start_bar(
+        cfg=cfg,
+        common_ts=common_ts,
+        index_by_sym=index_by_sym,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        warmup_bars=max_warmup,
     )
     start_dt = datetime.fromtimestamp(common_ts[aligned_start_bar] / 1000, tz=timezone.utc).strftime(
         "%Y-%m-%d %H:%M UTC"
@@ -191,6 +206,7 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
             market_rules=market_rules,
             aligned_start_bar=aligned_start_bar,
             total_bars=total_bars,
+            regime_candles_by_symbol=regime_candles_by_symbol,
         )
         for label, strat in primary_strategies
     ]
@@ -205,23 +221,25 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
             market_rules=market_rules,
             aligned_start_bar=aligned_start_bar,
             total_bars=total_bars,
+            regime_candles_by_symbol=regime_candles_by_symbol,
         )
         for label, strat in ichimoku_variants
     ]
     variant_ranked = score_evaluations(variant_evals, cfg.comparison)
 
     gaps_detected = primary_evals[0].summary.candle_gaps_detected if primary_evals else 0
+    timeframe_desc = format_timeframe_label(cfg)
 
     lines: list[str] = [
         "# Trading Strategy Comparison Report",
         "",
         f"- **Generated:** {generated_at}",
-        f"- **Timeframe:** `{cfg.exchange.candle_interval}` ({cfg.exchange.candle_interval_seconds}s)",
+        f"- **Timeframe:** {timeframe_desc}",
         f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation",
         f"- **Aligned Evaluation Window:** {start_dt} to {end_dt} ({total_bars - aligned_start_bar} bars, common warmup={aligned_start_bar}, candle gaps={gaps_detected})",
         f"- **Watchlist:** {', '.join(cfg.exchange.watchlist)}",
         f"- **Equal-Weight Buy & Hold Benchmark:** Return `{bh.basket_return_pct:+.2f}%`, MaxDD `{bh.basket_max_drawdown_pct:.2f}%`",
-        f"- **Seed Capital:** `${cfg.backtest.initial_capital_usdt:.2f}` USDT",
+        f"- **Seed Capital:** `${cfg.backtest.initial_capital_usdt:.2f}` {cfg.exchange.quote_currency}",
         f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
         f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars",
         f"- **Scorecard Weights:** Return `{cfg.comparison.weight_total_return}`, Calmar `{cfg.comparison.weight_calmar}`, PF `{cfg.comparison.weight_profit_factor}`, Rolling Avg Return `{cfg.comparison.weight_oos_avg_return}`, Rolling Positive Ratio `{cfg.comparison.weight_oos_positive_ratio}`",
@@ -279,6 +297,7 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
                 market_rules=market_rules,
                 initial_capital_usdt=cfg.backtest.initial_capital_usdt,
                 start_bar_offset=aligned_start_bar,
+                regime_candles_by_symbol=regime_candles_by_symbol,
             )
             cols.append(f"{res.total_return_pct:+.2f}% (PF {res.profit_factor:.2f})")
         print(f"  {label:<17} " + " | ".join(cols))
@@ -288,7 +307,7 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
     if primary_evals and primary_evals[0].oos_folds:
         lines.extend([
             "",
-            "## 3. Rolling 90-Day Window Comparison",
+            f"## 3. Rolling {cfg.backtest.walk_forward_test_days}-Day Window Comparison",
             "",
         ])
         header = "| Window | Period (UTC) | " + " | ".join(f"`{ev.label}`" for ev in primary_evals) + " |"

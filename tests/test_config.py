@@ -14,19 +14,27 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.exchange.candle_interval == "HOUR_1"
     assert cfg.exchange.candle_interval_seconds == 3600
     assert cfg.strategy.active_strategy == "supertrend_rsi"
+    assert cfg.strategy.mtf.enabled is True
+    assert cfg.strategy.mtf.regime_interval == "HOUR_4"
+    assert cfg.strategy.mtf.regime_interval_seconds == 14400
+    assert cfg.strategy.mtf.allow_regime_bar_entry is True
     assert cfg.firebase.region == "europe-west4"
     assert cfg.firebase.schedule_cron == "1 * * * *"
     assert cfg.firebase.max_instances == 1
     assert cfg.paper.initial_capital_usdt == Decimal("400.00")
     assert cfg.llm.model_id == "gemini-3.8-flash"
+    assert cfg.llm.thinking_level == "LOW"
+    assert cfg.llm.health_max_output_tokens == 256
     assert cfg.news.min_successful_feeds == 1
     assert len(cfg.news.feeds) == 4
     assert cfg.exchange.orderbook_depth_limit == 5
+    assert cfg.execution.confirm_nonce_bytes == 4
     assert cfg.execution.smart_order_retry_delay_seconds == 0.5
     assert cfg.news.rate_limit_429_cooldown_seconds == 2.0
     assert cfg.telegram.daily_heartbeat_utc_hour == 0
     assert cfg.telegram.llm_history_limit == 3
     assert cfg.telegram.llm_stats_sample_limit == 50
+    assert cfg.telegram.health_cycle_max_age_multiplier == 2.0
     assert cfg.strategy.donchian_ema.ema_period == 200
     assert cfg.strategy.donchian_ema.donchian_entry_lookback == 30
     assert cfg.strategy.common.atr_stop_multiplier == Decimal("3.0")
@@ -37,6 +45,7 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.risk.risk_per_trade_pct == Decimal("0.010")
     assert cfg.backtest.initial_capital_usdt == Decimal("400.00")
     assert cfg.backtest.report_path == "reports/strategy_backtest_summary.md"
+    assert cfg.backtest.trades_report_path == "reports/strategy_backtest_trades.md"
     assert cfg.backtest.walk_forward_train_days == 180
     assert cfg.backtest.walk_forward_test_days == 90
     assert cfg.backtest.walk_forward_step_days == 90
@@ -146,7 +155,22 @@ def test_extended_fail_fast_config_invariants(tmp_path: Path) -> None:
         ("max_retry_delay_seconds = 30.0", "max_retry_delay_seconds = 0.5", "max_retry_delay_seconds"),
         ("donchian_exit_lookback = 10", "donchian_exit_lookback = 30", "donchian_exit_lookback"),
         ("llm_stats_sample_limit = 50", "llm_stats_sample_limit = 1", "llm_stats_sample_limit"),
+        ('thinking_level = "LOW"', 'thinking_level = "TURBO"', "llm.thinking_level"),
+        ('thinking_level = "LOW"\n', "", "llm.thinking_level"),
+        ("health_max_output_tokens = 256", "health_max_output_tokens = 4", "health_max_output_tokens"),
+        ("health_max_output_tokens = 256\n", "", "llm.health_max_output_tokens"),
+        ("health_cycle_max_age_multiplier = 2.0", "health_cycle_max_age_multiplier = 1.0", "health_cycle_max_age_multiplier"),
+        ("health_cycle_max_age_multiplier = 2.0\n", "", "telegram.health_cycle_max_age_multiplier"),
         ("orderbook_depth_limit = 5\n", "", "exchange.orderbook_depth_limit"),
+        ('name = "poloniex"', 'name = "kraken"', "exchange.name"),
+        ('schedule_cron = "1 * * * *"', 'schedule_cron = "1 * * *"', "firebase.schedule_cron"),
+        ("confirm_nonce_bytes = 4\n", "", "execution.confirm_nonce_bytes"),
+        ("confirm_nonce_bytes = 4", "confirm_nonce_bytes = 2", "execution.confirm_nonce_bytes"),
+        ("candles_per_page = 500", "candles_per_page = 100", "candles_per_page"),
+        ('name = "The Block"', 'name = "CoinDesk"', "Duplicate entries in news.feeds.name"),
+        ('url = "https://www.theblock.co/rss.xml"', 'url = "https://decrypt.co/feed"', "Duplicate entries in news.feeds.url"),
+        ('label = "classic_relaxed_kumo"', 'label = "crypto_strict_kijun"', "Duplicate entries in comparison.ichimoku_presets.label"),
+        ('label = "classic_9_26_52_26"', 'label = "crypto_20_60_120_30"', "Duplicate entries in optimizer.ichimoku.period_sets.label"),
     ]
     for idx, (old, new, pattern) in enumerate(cases):
         bad_file = tmp_path / f"bad_inv_{idx}.toml"
@@ -159,10 +183,15 @@ def test_timeframe_switch_derives_seconds_and_walk_forward_bars(tmp_path: Path) 
     raw_toml = Path("config/agent_config.toml").read_text(encoding="utf-8")
 
     h4_file = tmp_path / "h4.toml"
-    h4_file.write_text(raw_toml.replace('candle_interval = "HOUR_1"', 'candle_interval = "HOUR_4"'), encoding="utf-8")
+    h4_toml = raw_toml.replace('candle_interval = "HOUR_1"', 'candle_interval = "HOUR_4"').replace(
+        'regime_interval = "HOUR_4"', 'regime_interval = "DAY_1"'
+    )
+    h4_file.write_text(h4_toml, encoding="utf-8")
     h4_cfg = load_config(h4_file)
     assert h4_cfg.exchange.candle_interval == "HOUR_4"
     assert h4_cfg.exchange.candle_interval_seconds == 14400
+    assert h4_cfg.strategy.mtf.regime_interval == "DAY_1"
+    assert h4_cfg.strategy.mtf.regime_interval_seconds == 86400
     assert h4_cfg.backtest.walk_forward_train_bars == 1080
     assert h4_cfg.backtest.walk_forward_test_bars == 540
     assert h4_cfg.backtest.walk_forward_step_bars == 540
@@ -184,3 +213,55 @@ def test_timeframe_switch_derives_seconds_and_walk_forward_bars(tmp_path: Path) 
     )
     with pytest.raises(ConfigError, match="candle_interval_seconds"):
         load_config(mismatch)
+
+
+def test_mtf_config_validation_rules(tmp_path: Path) -> None:
+    raw_toml = Path("config/agent_config.toml").read_text(encoding="utf-8")
+
+    missing_section = tmp_path / "no_mtf.toml"
+    missing_section.write_text(raw_toml.replace("[strategy.mtf]", "[strategy.mtf_off]"), encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"\[mtf\]"):
+        load_config(missing_section)
+
+    missing_flag = tmp_path / "no_regime_entry_flag.toml"
+    missing_flag.write_text(
+        raw_toml.replace("allow_regime_bar_entry = true\n", ""), encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="strategy.mtf.allow_regime_bar_entry"):
+        load_config(missing_flag)
+
+    invalid_regime = tmp_path / "bad_regime.toml"
+    invalid_regime.write_text(
+        raw_toml.replace('regime_interval = "HOUR_4"', 'regime_interval = "HOUR_3"'), encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="strategy.mtf.regime_interval"):
+        load_config(invalid_regime)
+
+    equal_interval = tmp_path / "equal_mtf.toml"
+    equal_interval.write_text(
+        raw_toml.replace('regime_interval = "HOUR_4"', 'regime_interval = "HOUR_1"'), encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="strictly greater"):
+        load_config(equal_interval)
+
+    non_multiple = tmp_path / "non_multiple_mtf.toml"
+    non_multiple.write_text(
+        raw_toml.replace('candle_interval = "HOUR_1"', 'candle_interval = "HOUR_4"').replace(
+            'regime_interval = "HOUR_4"', 'regime_interval = "HOUR_6"'
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="integer multiple"):
+        load_config(non_multiple)
+
+    # When mtf.enabled = false, regime_interval is still validated as a Poloniex interval
+    # but does not require > candle_interval.
+    disabled = tmp_path / "disabled_mtf.toml"
+    disabled.write_text(
+        raw_toml.replace("enabled = true", "enabled = false").replace(
+            'regime_interval = "HOUR_4"', 'regime_interval = "HOUR_1"'
+        ),
+        encoding="utf-8",
+    )
+    disabled_cfg = load_config(disabled)
+    assert disabled_cfg.strategy.mtf.enabled is False

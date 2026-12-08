@@ -8,7 +8,7 @@ watchlist = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT"]
 # Changing candle_interval automatically updates candle_interval_seconds, backtest/comparison/optimizer
 # candle caches, CAGR scaling, cooldown durations, and walk-forward bar counts.
 # Remember to also update firebase.schedule_cron to match the new interval.
-candle_interval = "HOUR_4"
+candle_interval = "HOUR_1"
 request_timeout_seconds = 15
 max_retries = 3
 retry_backoff_seconds = 1.0
@@ -32,6 +32,11 @@ atr_stop_multiplier = "3.0"
 stop_ratchet_min_pct = "0.005"
 stop_ratchet_min_ticks = 2
 reentry_cooldown_bars = 3
+
+[strategy.mtf]
+enabled = true
+regime_interval = "HOUR_4"
+allow_regime_bar_entry = true
 
 [strategy.donchian_ema]
 ema_period = 200
@@ -85,6 +90,7 @@ ioc_slippage_cap_pct = "0.004"
 smart_order_retries = 3
 lock_ttl_seconds = 300
 confirm_nonce_ttl_seconds = 60
+confirm_nonce_bytes = 4
 smart_order_retry_delay_seconds = 0.5
 
 [firebase]
@@ -92,7 +98,7 @@ region = "europe-west4"
 # Align with exchange.candle_interval
 # HOUR_1 = "1 * * * *"
 # HOUR_4 = "1 0,4,8,12,16,20 * * *"
-schedule_cron = "1 0,4,8,12,16,20 * * *"
+schedule_cron = "1 * * * *"
 schedule_timezone = "UTC"
 max_instances = 1
 cycle_timeout_seconds = 300
@@ -109,8 +115,10 @@ slippage_pct = "0.002"
 [llm]
 model_id = "gemini-3.8-flash"
 temperature = 0.0
+thinking_level = "LOW"
 timeout_seconds = 15
-max_output_tokens = 300
+max_output_tokens = 1024
+health_max_output_tokens = 256
 rate_limit_requests_per_second = 0.5
 rate_limit_burst = 2
 max_retries = 1
@@ -171,6 +179,7 @@ max_webhook_payload_bytes = 32768
 daily_heartbeat_utc_hour = 0
 llm_history_limit = 3
 llm_stats_sample_limit = 50
+health_cycle_max_age_multiplier = 2.0
 
 [backtest]
 initial_capital_usdt = "400.00"
@@ -179,6 +188,7 @@ slippage_pct = "0.002"
 history_days = 820
 candles_dir = "data/candles"
 report_path = "reports/strategy_backtest_summary.md"
+trades_report_path = "reports/strategy_backtest_trades.md"
 walk_forward_train_days = 180
 walk_forward_test_days = 90
 walk_forward_step_days = 90

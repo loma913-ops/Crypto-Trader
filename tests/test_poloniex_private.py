@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from adapters.poloniex import (
+    ExchangeAPIError,
     PoloniexSpotAdapter,
     PrivateWriteBlockedError,
     sign_poloniex_request,
@@ -237,3 +238,42 @@ def test_private_endpoints_roundtrip_and_429_handling() -> None:
     assert hdrs["signatureversion"] == "2"
     assert hdrs["signtimestamp"] == "1700000000000"
     assert hdrs["recvwindow"] == "5000"
+
+
+def test_poloniex_private_parsers_fail_fast_on_missing_fields() -> None:
+    def _priv_adapter(handler: object) -> PoloniexSpotAdapter:
+        client = httpx.Client(
+            base_url="https://api.poloniex.com",
+            transport=httpx.MockTransport(handler),  # type: ignore[arg-type]
+        )
+        return PoloniexSpotAdapter(
+            _exchange_cfg(),
+            api_key="k",
+            api_secret="s",
+            allow_private_writes=True,
+            http_client=client,
+            clock_ms=lambda: 1700000000000,
+        )
+
+    with pytest.raises(ExchangeAPIError, match="available"):
+        _priv_adapter(
+            lambda _: httpx.Response(200, json=[{"accountType": "SPOT", "balances": [{"currency": "BTC"}]}])
+        ).get_balances()
+
+    with pytest.raises(ExchangeAPIError, match="status"):
+        _priv_adapter(
+            lambda _: httpx.Response(200, json={"deposits": [{"txId": "d1", "currency": "USDT", "amount": "1", "timestamp": 1}], "withdrawals": []})
+        ).get_wallet_activity(0, 1000)
+
+    def _order_missing_fee_ccy(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/orders" and req.method == "POST":
+            return httpx.Response(200, json={"id": "ord_1"})
+        return httpx.Response(200, json={"id": "ord_1", "filledQuantity": "0.1", "filledAmount": "10", "fee": "0.02", "state": "FILLED"})
+
+    with pytest.raises(ExchangeAPIError, match="feeCurrency"):
+        _priv_adapter(_order_missing_fee_ccy).place_market_order("BTC_USDT", "SELL", Decimal("0.1"), "cid_m")
+
+    with pytest.raises(ExchangeAPIError, match="stopPrice"):
+        _priv_adapter(
+            lambda _: httpx.Response(200, json={"id": "stp_1", "state": "PENDING_NEW", "quantity": "0.1"})
+        ).get_stop_order("stp_1")

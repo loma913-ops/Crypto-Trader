@@ -59,17 +59,19 @@ class SupertrendRsiStrategy:
 
     def prepare(self, candles: Sequence[Candle]) -> SupertrendRsiPrepared:
         closes = [c.close for c in candles]
+        stop_atrs = compute_wilder_atr_series(candles, self._common.atr_period)
         st_lines, st_dirs = compute_supertrend_series(
             candles,
             self._params.st_atr_period,
             self._params.st_multiplier,
+            atrs=stop_atrs if self._params.st_atr_period == self._common.atr_period else None,
         )
         return SupertrendRsiPrepared(
             trend_emas=compute_ema_series(closes, self._params.trend_ema_period),
             st_lines=st_lines,
             st_directions=st_dirs,
             rsis=compute_rsi_series(closes, self._params.rsi_period),
-            stop_atrs=compute_wilder_atr_series(candles, self._common.atr_period),
+            stop_atrs=stop_atrs,
         )
 
     def evaluate_entry(
@@ -82,7 +84,12 @@ class SupertrendRsiStrategy:
         has_open_position: bool,
         cooldown_remaining_bars: int,
     ) -> EntryCandidate | None:
-        if has_open_position or cooldown_remaining_bars > 0 or bar_index < 1:
+        if (
+            has_open_position
+            or cooldown_remaining_bars > 0
+            or bar_index < 1
+            or bar_index >= len(candles)
+        ):
             return None
 
         trend_ema = prepared.trend_emas[bar_index]
@@ -142,6 +149,8 @@ class SupertrendRsiStrategy:
         current_stop_price: Decimal,
         tick_size: Decimal,
     ) -> ExitSignal | RatchetSignal | None:
+        if bar_index < 0 or bar_index >= len(candles):
+            return None
         close = candles[bar_index].close
         st_dir = prepared.st_directions[bar_index]
         st_line = prepared.st_lines[bar_index]
@@ -161,3 +170,23 @@ class SupertrendRsiStrategy:
             tick_size=tick_size,
             common_cfg=self._common,
         )
+
+    def is_regime_bullish(
+        self,
+        *,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: SupertrendRsiPrepared,
+    ) -> bool:
+        if bar_index < 0 or bar_index >= len(candles):
+            return False
+        trend_ema = prepared.trend_emas[bar_index]
+        st_dir = prepared.st_directions[bar_index]
+        if trend_ema is None or st_dir != 1:
+            return False
+        return candles[bar_index].close > trend_ema
+
+    def stop_atr_at(self, prepared: SupertrendRsiPrepared, bar_index: int) -> Decimal | None:
+        if bar_index < 0 or bar_index >= len(prepared.stop_atrs):
+            return None
+        return prepared.stop_atrs[bar_index]

@@ -21,8 +21,10 @@ REGISTERED_STRATEGIES: tuple[str, ...] = (
     "dual_ema_adx",
 )
 VALID_STRATEGIES = frozenset(REGISTERED_STRATEGIES)
+VALID_EXCHANGES = frozenset({"poloniex"})
 VALID_FIREBASE_MEMORY_MB = frozenset({128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768})
 VALID_POLONIEX_ORDERBOOK_LIMITS = frozenset({5, 10, 20, 50, 100, 150})
+VALID_LLM_THINKING_LEVELS = frozenset({"NONE", "MINIMAL", "LOW", "MEDIUM", "HIGH"})
 POLONIEX_CANDLE_INTERVAL_SECONDS: dict[str, int] = {
     "MINUTE_1": 60,
     "MINUTE_5": 300,
@@ -78,6 +80,16 @@ class StrategyCommonConfig:
     stop_ratchet_min_pct: Decimal
     stop_ratchet_min_ticks: int
     reentry_cooldown_bars: int
+
+
+@dataclass(frozen=True)
+class StrategyMtfConfig:
+    """Multi-timeframe (higher-TF regime + lower-TF entry) configuration."""
+
+    enabled: bool
+    regime_interval: str
+    regime_interval_seconds: int
+    allow_regime_bar_entry: bool
 
 
 @dataclass(frozen=True)
@@ -152,6 +164,7 @@ class StrategyConfig:
 
     active_strategy: str
     common: StrategyCommonConfig
+    mtf: StrategyMtfConfig
     donchian_ema: DonchianEmaConfig
     ichimoku: IchimokuConfig
     keltner_breakout: KeltnerBreakoutConfig
@@ -180,6 +193,7 @@ class ExecutionConfig:
     smart_order_retries: int
     lock_ttl_seconds: int
     confirm_nonce_ttl_seconds: int
+    confirm_nonce_bytes: int
     smart_order_retry_delay_seconds: float
 
 
@@ -193,6 +207,7 @@ class BacktestConfig:
     history_days: int
     candles_dir: str
     report_path: str
+    trades_report_path: str
     walk_forward_train_days: int
     walk_forward_test_days: int
     walk_forward_step_days: int
@@ -338,8 +353,10 @@ class LlmConfig:
 
     model_id: str
     temperature: float
+    thinking_level: str
     timeout_seconds: int
     max_output_tokens: int
+    health_max_output_tokens: int
     rate_limit_requests_per_second: float
     rate_limit_burst: int
     max_retries: int
@@ -390,6 +407,7 @@ class TelegramConfig:
     daily_heartbeat_utc_hour: int
     llm_history_limit: int
     llm_stats_sample_limit: int
+    health_cycle_max_age_multiplier: float
 
 
 @dataclass(frozen=True)
@@ -591,7 +609,7 @@ def _req_bool_list(table: dict[str, Any], section: str, key: str) -> tuple[bool,
     return tuple(items)
 
 
-def _parse_ichimoku_config(table: dict[str, Any], section: str) -> IchimokuConfig:
+def _parse_ichimoku_periods(table: dict[str, Any], section: str) -> tuple[int, int, int, int]:
     tenkan = _req_int(table, section, "tenkan_period", min_val=2)
     kijun = _req_int(table, section, "kijun_period", min_val=2)
     senkou_b = _req_int(table, section, "senkou_b_period", min_val=2)
@@ -601,6 +619,11 @@ def _parse_ichimoku_config(table: dict[str, Any], section: str) -> IchimokuConfi
             f"{section}: require tenkan_period < kijun_period <= senkou_b_period, "
             f"got {tenkan}/{kijun}/{senkou_b}"
         )
+    return tenkan, kijun, senkou_b, displacement
+
+
+def _parse_ichimoku_config(table: dict[str, Any], section: str) -> IchimokuConfig:
+    tenkan, kijun, senkou_b, displacement = _parse_ichimoku_periods(table, section)
     exit_mode = _req_str(table, section, "exit_mode")
     if exit_mode not in VALID_ICHIMOKU_EXIT_MODES:
         raise ConfigError(
@@ -615,6 +638,42 @@ def _parse_ichimoku_config(table: dict[str, Any], section: str) -> IchimokuConfi
         require_chikou_above_price=_req_bool(table, section, "require_chikou_above_price"),
         exit_mode=exit_mode,
     )
+
+
+def _active_strategy_warmup_bars(strategy: StrategyConfig) -> int:
+    name = strategy.active_strategy
+    atr_warmup = strategy.common.atr_period + 1
+    if name == "donchian_ema":
+        p = strategy.donchian_ema
+        return max(p.ema_period, p.donchian_entry_lookback, atr_warmup)
+    if name == "ichimoku":
+        p_ich = strategy.ichimoku
+        return max(p_ich.senkou_b_period + p_ich.displacement, atr_warmup)
+    if name == "keltner_breakout":
+        p_kel = strategy.keltner_breakout
+        return max(
+            p_kel.trend_ema_period,
+            p_kel.channel_ema_period,
+            p_kel.channel_atr_period + 1,
+            atr_warmup,
+        )
+    if name == "supertrend_rsi":
+        p_st = strategy.supertrend_rsi
+        return max(
+            p_st.trend_ema_period,
+            p_st.st_atr_period + 2,
+            p_st.rsi_period + 1,
+            atr_warmup,
+        )
+    if name == "dual_ema_adx":
+        p_de = strategy.dual_ema_adx
+        return max(
+            p_de.trend_ema_period,
+            p_de.slow_ema_period,
+            (2 * p_de.adx_period) + 1,
+            atr_warmup,
+        )
+    raise ConfigError(f"Unsupported active_strategy: {name!r}")
 
 
 def default_config_path() -> Path:
@@ -643,6 +702,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     ex_tbl = _require_section(raw, "exchange")
     st_tbl = _require_section(raw, "strategy")
     st_common_tbl = _require_section(st_tbl, "common")
+    st_mtf_tbl = _require_section(st_tbl, "mtf")
     st_donchian_tbl = _require_section(st_tbl, "donchian_ema")
     st_ichimoku_tbl = _require_section(st_tbl, "ichimoku")
     st_keltner_tbl = _require_section(st_tbl, "keltner_breakout")
@@ -698,8 +758,14 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 f"exchange.candle_interval {candle_interval!r} ({candle_interval_seconds}s)"
             )
 
+    exchange_name = _req_str(ex_tbl, "exchange", "name").lower()
+    if exchange_name not in VALID_EXCHANGES:
+        raise ConfigError(
+            f"exchange.name must be one of {sorted(VALID_EXCHANGES)}, got {exchange_name!r}"
+        )
+
     exchange = ExchangeConfig(
-        name=_req_str(ex_tbl, "exchange", "name"),
+        name=exchange_name,
         base_url=_req_url(ex_tbl, "exchange", "base_url").rstrip("/"),
         quote_currency=quote_currency,
         watchlist=watchlist,
@@ -742,6 +808,35 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         stop_ratchet_min_ticks=_req_int(st_common_tbl, "strategy.common", "stop_ratchet_min_ticks", min_val=1),
         reentry_cooldown_bars=_req_int(st_common_tbl, "strategy.common", "reentry_cooldown_bars", min_val=0),
+    )
+
+    mtf_enabled = _req_bool(st_mtf_tbl, "strategy.mtf", "enabled")
+    regime_interval = _req_str(st_mtf_tbl, "strategy.mtf", "regime_interval")
+    allow_regime_bar_entry = _req_bool(st_mtf_tbl, "strategy.mtf", "allow_regime_bar_entry")
+    if regime_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+        raise ConfigError(
+            f"strategy.mtf.regime_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+            f"got {regime_interval!r}"
+        )
+    regime_interval_seconds = POLONIEX_CANDLE_INTERVAL_SECONDS[regime_interval]
+    if mtf_enabled:
+        if regime_interval_seconds <= candle_interval_seconds:
+            raise ConfigError(
+                f"strategy.mtf.regime_interval ({regime_interval}, {regime_interval_seconds}s) "
+                f"must be strictly greater than exchange.candle_interval "
+                f"({candle_interval}, {candle_interval_seconds}s)"
+            )
+        if regime_interval_seconds % candle_interval_seconds != 0:
+            raise ConfigError(
+                f"strategy.mtf.regime_interval ({regime_interval}, {regime_interval_seconds}s) "
+                f"must be an integer multiple of exchange.candle_interval "
+                f"({candle_interval}, {candle_interval_seconds}s)"
+            )
+    mtf_cfg = StrategyMtfConfig(
+        enabled=mtf_enabled,
+        regime_interval=regime_interval,
+        regime_interval_seconds=regime_interval_seconds,
+        allow_regime_bar_entry=allow_regime_bar_entry,
     )
 
     donchian_entry_lookback = _req_int(
@@ -816,12 +911,19 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     strategy = StrategyConfig(
         active_strategy=active_strategy,
         common=common,
+        mtf=mtf_cfg,
         donchian_ema=donchian_ema,
         ichimoku=ichimoku,
         keltner_breakout=keltner_breakout,
         supertrend_rsi=supertrend_rsi,
         dual_ema_adx=dual_ema_adx,
     )
+    active_warmup = _active_strategy_warmup_bars(strategy)
+    if active_warmup + 2 > exchange.candles_per_page:
+        raise ConfigError(
+            f"Active strategy {active_strategy!r} requires {active_warmup + 2} candles "
+            f"(warmup={active_warmup} + 2), exceeding exchange.candles_per_page ({exchange.candles_per_page})"
+        )
 
     risk = RiskConfig(
         risk_per_trade_pct=_req_decimal(rk_tbl, "risk", "risk_per_trade_pct", gt=Decimal("0"), lt=Decimal("1")),
@@ -838,6 +940,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         smart_order_retries=_req_int(exec_tbl, "execution", "smart_order_retries", min_val=0),
         lock_ttl_seconds=_req_int(exec_tbl, "execution", "lock_ttl_seconds", min_val=30),
         confirm_nonce_ttl_seconds=_req_int(exec_tbl, "execution", "confirm_nonce_ttl_seconds", min_val=10),
+        confirm_nonce_bytes=_req_int(exec_tbl, "execution", "confirm_nonce_bytes", min_val=4, max_val=32),
         smart_order_retry_delay_seconds=_req_float(
             exec_tbl, "execution", "smart_order_retry_delay_seconds", min_val=0.0, max_val=30.0
         ),
@@ -848,6 +951,11 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         raise ConfigError(
             f"firebase.memory_mb must be one of {sorted(VALID_FIREBASE_MEMORY_MB)}, got {memory_mb}"
         )
+    schedule_cron = _req_str(fb_tbl, "firebase", "schedule_cron")
+    if len(schedule_cron.split()) != 5:
+        raise ConfigError(
+            f"firebase.schedule_cron must be a standard 5-field cron expression, got {schedule_cron!r}"
+        )
     schedule_timezone = _req_str(fb_tbl, "firebase", "schedule_timezone")
     try:
         ZoneInfo(schedule_timezone)
@@ -856,7 +964,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
 
     firebase = FirebaseConfig(
         region=_req_str(fb_tbl, "firebase", "region"),
-        schedule_cron=_req_str(fb_tbl, "firebase", "schedule_cron"),
+        schedule_cron=schedule_cron,
         schedule_timezone=schedule_timezone,
         max_instances=_req_int(fb_tbl, "firebase", "max_instances", min_val=1, max_val=10),
         cycle_timeout_seconds=_req_int(fb_tbl, "firebase", "cycle_timeout_seconds", min_val=30, max_val=3600),
@@ -881,12 +989,19 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         )
     allowed_risk_flags = _req_str_list(llm_tbl, "llm", "allowed_risk_flags")
     _check_unique(allowed_risk_flags, "llm.allowed_risk_flags")
+    thinking_level = _req_str(llm_tbl, "llm", "thinking_level").upper()
+    if thinking_level not in VALID_LLM_THINKING_LEVELS:
+        raise ConfigError(
+            f"llm.thinking_level must be one of {sorted(VALID_LLM_THINKING_LEVELS)}, got {thinking_level!r}"
+        )
 
     llm = LlmConfig(
         model_id=_req_str(llm_tbl, "llm", "model_id"),
         temperature=_req_float(llm_tbl, "llm", "temperature", min_val=0.0, max_val=2.0),
+        thinking_level=thinking_level,
         timeout_seconds=_req_int(llm_tbl, "llm", "timeout_seconds", min_val=1, max_val=120),
         max_output_tokens=_req_int(llm_tbl, "llm", "max_output_tokens", min_val=64, max_val=4096),
+        health_max_output_tokens=_req_int(llm_tbl, "llm", "health_max_output_tokens", min_val=16, max_val=256),
         rate_limit_requests_per_second=_req_float(
             llm_tbl, "llm", "rate_limit_requests_per_second", min_val=0.001
         ),
@@ -918,6 +1033,8 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 url=_req_url(feed_tbl, sec, "url"),
             )
         )
+    _check_unique(tuple(f.name for f in feeds), "news.feeds.name")
+    _check_unique(tuple(f.url for f in feeds), "news.feeds.url")
     min_successful_feeds = _req_int(news_tbl, "news", "min_successful_feeds", min_val=1)
     if min_successful_feeds > len(feeds):
         raise ConfigError(
@@ -975,6 +1092,9 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         llm_history_limit=llm_history_limit,
         llm_stats_sample_limit=llm_stats_sample_limit,
+        health_cycle_max_age_multiplier=_req_float(
+            tg_tbl, "telegram", "health_cycle_max_age_multiplier", min_val=1.01
+        ),
     )
 
     wf_train_days = _req_int(bt_tbl, "backtest", "walk_forward_train_days", min_val=1)
@@ -1006,6 +1126,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         history_days=_req_int(bt_tbl, "backtest", "history_days", min_val=30),
         candles_dir=_req_str(bt_tbl, "backtest", "candles_dir"),
         report_path=_req_str(bt_tbl, "backtest", "report_path"),
+        trades_report_path=_req_str(bt_tbl, "backtest", "trades_report_path"),
         walk_forward_train_days=wf_train_days,
         walk_forward_test_days=wf_test_days,
         walk_forward_step_days=wf_step_days,
@@ -1057,6 +1178,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 params=_parse_ichimoku_config(preset_tbl, section_label),
             )
         )
+    _check_unique(tuple(p.label for p in presets), "comparison.ichimoku_presets.label")
 
     comparison = ComparisonConfig(
         strategies=cmp_strategies,
@@ -1095,12 +1217,9 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         if not isinstance(ps_tbl, dict):
             raise ConfigError(f"optimizer.ichimoku.period_sets[{idx}] must be a table")
         ps_sec = f"optimizer.ichimoku.period_sets[{idx}]"
-        tenkan_period = _req_int(ps_tbl, ps_sec, "tenkan_period", min_val=2)
-        kijun_period = _req_int(ps_tbl, ps_sec, "kijun_period", min_val=2)
-        senkou_b_period = _req_int(ps_tbl, ps_sec, "senkou_b_period", min_val=2)
-        displacement = _req_int(ps_tbl, ps_sec, "displacement", min_val=1)
-        if not (tenkan_period < kijun_period <= senkou_b_period):
-            raise ConfigError(f"{ps_sec}: require tenkan < kijun <= senkou_b")
+        tenkan_period, kijun_period, senkou_b_period, displacement = _parse_ichimoku_periods(
+            ps_tbl, ps_sec
+        )
         ich_period_sets.append(
             IchimokuPeriodSet(
                 label=_req_str(ps_tbl, ps_sec, "label"),
@@ -1110,6 +1229,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 displacement=displacement,
             )
         )
+    _check_unique(tuple(ps.label for ps in ich_period_sets), "optimizer.ichimoku.period_sets.label")
     ich_exit_modes = _req_str_list(opt_ich_tbl, "optimizer.ichimoku", "exit_modes")
     for mode in ich_exit_modes:
         if mode not in VALID_ICHIMOKU_EXIT_MODES:

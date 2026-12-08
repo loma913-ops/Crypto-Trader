@@ -90,6 +90,20 @@ class TradingStrategy(Protocol):
         """Evaluate trend exit or ATR trailing stop ratchet for an open position."""
         ...
 
+    def is_regime_bullish(
+        self,
+        *,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: Any,
+    ) -> bool:
+        """Return True when the higher-timeframe bar is in an authorized bullish regime."""
+        ...
+
+    def stop_atr_at(self, prepared: Any, bar_index: int) -> Decimal | None:
+        """Return the precomputed Wilder stop ATR at `bar_index`, or None if unavailable."""
+        ...
+
 
 def evaluate_atr_ratchet(
     *,

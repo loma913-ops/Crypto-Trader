@@ -6,12 +6,14 @@ import pytest
 
 from ops.store import (
     CashflowDoc,
+    CycleRecordDoc,
     FirestoreStore,
     LlmDecisionDoc,
     LockAcquisitionError,
     MissingStateError,
     PositionEventDoc,
     RevisionConflictError,
+    StoreError,
 )
 from tests.fakes import FakeFirestoreClient
 
@@ -117,3 +119,93 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
     stats = store.get_llm_decision_stats(recent_limit=3, sample_limit=50)
     assert stats.total_sampled == 1
     assert stats.veto_count == 1
+
+    # Read-only latest cycle query (None when empty, newest after saving two).
+    assert store.load_latest_cycle() is None
+    store.save_cycle(
+        CycleRecordDoc(
+            cycle_id="cyc_1",
+            strategy_name="supertrend_rsi",
+            candle_close_at=clock[0],
+            equity_usdt=Decimal("400.00"),
+            signals=[],
+            actions=[],
+            errors=["minor warn"],
+            duration_ms=150,
+        )
+    )
+    clock[0] = clock[0] + timedelta(hours=1)
+    store.save_cycle(
+        CycleRecordDoc(
+            cycle_id="cyc_2",
+            strategy_name="supertrend_rsi",
+            candle_close_at=clock[0],
+            equity_usdt=Decimal("405.00"),
+            signals=[{"type": "ENTRY"}],
+            actions=[{"action": "ENTRY_OPENED"}],
+            errors=[],
+            duration_ms=220,
+        )
+    )
+    latest = store.load_latest_cycle()
+    assert latest is not None
+    assert latest.cycle_id == "cyc_2"
+    assert latest.strategy_name == "supertrend_rsi"
+    assert latest.errors_count == 0
+    assert latest.signals_count == 1
+    assert latest.actions_count == 1
+    assert latest.duration_ms == 220
+
+
+def test_store_rejects_corrupted_documents_missing_required_fields() -> None:
+    db = FakeFirestoreClient()
+    store = FirestoreStore(db)
+    db.collection("config").document("runtime").set(
+        {"mode": "SHADOW", "paused": False, "halted": False, "revision": 1}
+    )
+    with pytest.raises(StoreError, match="halt_type"):
+        store.load_runtime_config()
+
+    db.collection("config").document("runtime").set(
+        {
+            "mode": "SHADOW",
+            "paused": False,
+            "halted": False,
+            "halt_type": "NONE",
+            "halt_reason": "",
+            "revision": 1,
+        }
+    )
+    db.collection("state").document("portfolio").set(
+        {
+            "equity_usdt": "400",
+            "free_usdt": "400",
+            "hwm_usdt": "400",
+            "daily_baseline_usdt": "400",
+            "daily_baseline_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
+            "last_wallet_sync_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
+            "consecutive_errors": 0,
+            "revision": 1,
+        }
+    )
+    with pytest.raises(StoreError, match="pending_confirm_action"):
+        store.load_runtime_and_portfolio()
+
+    db.collection("positions").document("BTC_USDT").set({"status": "FLAT", "revision": 1})
+    db.collection("state").document("portfolio").set(
+        {
+            "equity_usdt": "400",
+            "free_usdt": "400",
+            "hwm_usdt": "400",
+            "daily_baseline_usdt": "400",
+            "daily_baseline_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
+            "last_wallet_sync_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
+            "consecutive_errors": 0,
+            "pending_confirm_action": "NONE",
+            "pending_confirm_nonce": "",
+            "pending_confirm_duration_seconds": 0,
+            "revision": 1,
+        }
+    )
+    with pytest.raises(StoreError, match="strategy_name"):
+        store.load_cycle_snapshot(("BTC_USDT",))

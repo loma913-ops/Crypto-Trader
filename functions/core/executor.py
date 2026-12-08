@@ -9,11 +9,21 @@ import time
 from typing import Any, Callable
 import uuid
 
-from adapters.base import Candle, CurrencyHealth, ExchangeAdapter, StopOrder
+from adapters.base import Candle, CurrencyHealth, ExchangeAdapter, OrderFill, StopOrder
 from config import AgentConfig
 from core.reconciler import ReconciliationResult, reconcile_state
-from core.risk import calculate_position_size, evaluate_circuit_breakers, floor_to_scale
+from core.risk import (
+    adjust_free_quote_for_entry_fee,
+    calculate_position_size,
+    evaluate_circuit_breakers,
+    floor_to_scale,
+)
 from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal, rank_entry_candidates
+from core.strategies.mtf import (
+    evaluate_mtf_entry,
+    evaluate_mtf_open,
+    latest_closed_regime_index,
+)
 from core.strategies.registry import build_strategy
 from llm.news_fetcher import NewsFetcher
 from llm.veto_gate import LlmVetoGate
@@ -27,9 +37,18 @@ from ops.store import (
 )
 
 
+_LATEST_CLOSED_CANDLE_BUFFER = 2
+
+
 def _client_order_id(prefix: str, symbol: str) -> str:
     clean_sym = symbol.replace("_", "")
     return f"{prefix}_{clean_sym}_{uuid.uuid4().hex[:10]}"
+
+
+def _fee_in_quote(fill: OrderFill, quote_currency: str) -> Decimal:
+    if fill.fee_currency.upper() == quote_currency.upper():
+        return fill.fee
+    return fill.fee * fill.avg_price
 
 
 @dataclass(frozen=True)
@@ -130,10 +149,12 @@ def run_trading_cycle(
             currency_health = adapter.get_currency_health(list(dict.fromkeys(all_assets)))
             quote_health: CurrencyHealth | None = currency_health.get(quote)
 
+            mtf_enabled = config.strategy.mtf.enabled
             healthy_symbols: list[str] = []
             candles_by_symbol: dict[str, list[Candle]] = {}
+            regime_candles_by_symbol: dict[str, list[Candle]] = {}
             now_ms = int(now.timestamp() * 1000)
-            candle_limit = strategy.warmup_bars + 2
+            candle_limit = strategy.warmup_bars + _LATEST_CLOSED_CANDLE_BUFFER
 
             for sym in watchlist:
                 rules = market_rules[sym]
@@ -158,6 +179,23 @@ def run_trading_cycle(
                         f"{sym}: insufficient closed candles ({len(closed_candles)} < {strategy.warmup_bars + 1})"
                     )
                     continue
+
+                if mtf_enabled:
+                    raw_regime = adapter.get_candles(
+                        sym,
+                        config.strategy.mtf.regime_interval,
+                        candle_limit,
+                        end_time_ms=now_ms,
+                    )
+                    closed_regime = [c for c in raw_regime if c.close_time_ms <= now_ms]
+                    if len(closed_regime) < strategy.warmup_bars + 1:
+                        errors_log.append(
+                            f"{sym}: insufficient closed {config.strategy.mtf.regime_interval} candles "
+                            f"({len(closed_regime)} < {strategy.warmup_bars + 1})"
+                        )
+                        continue
+                    regime_candles_by_symbol[sym] = closed_regime
+
                 candles_by_symbol[sym] = closed_candles
                 healthy_symbols.append(sym)
 
@@ -187,6 +225,14 @@ def run_trading_cycle(
                 sym: strategy.prepare(candles_by_symbol[sym])
                 for sym in healthy_symbols
             }
+            regime_prepared_by_sym = (
+                {
+                    sym: strategy.prepare(regime_candles_by_symbol[sym])
+                    for sym in healthy_symbols
+                }
+                if mtf_enabled
+                else {}
+            )
 
             # 4. Manage Open Positions First (Exits & Stop Ratchets).
             exited_this_cycle: set[str] = set()
@@ -197,14 +243,28 @@ def run_trading_cycle(
                 candles = candles_by_symbol[sym]
                 bar_idx = len(candles) - 1
                 rules = market_rules[sym]
-                decision = strategy.evaluate_open(
-                    symbol=sym,
-                    candles=candles,
-                    bar_index=bar_idx,
-                    prepared=prepared_by_sym[sym],
-                    current_stop_price=pos.stop_price,
-                    tick_size=rules.tick_size,
-                )
+                if mtf_enabled:
+                    regime_candles = regime_candles_by_symbol[sym]
+                    regime_idx = latest_closed_regime_index(candles[bar_idx], regime_candles)
+                    decision = evaluate_mtf_open(
+                        strategy=strategy,
+                        symbol=sym,
+                        entry_candle=candles[bar_idx],
+                        regime_candles=regime_candles,
+                        regime_bar_index=regime_idx,
+                        regime_prepared=regime_prepared_by_sym[sym],
+                        current_stop_price=pos.stop_price,
+                        tick_size=rules.tick_size,
+                    )
+                else:
+                    decision = strategy.evaluate_open(
+                        symbol=sym,
+                        candles=candles,
+                        bar_index=bar_idx,
+                        prepared=prepared_by_sym[sym],
+                        current_stop_price=pos.stop_price,
+                        tick_size=rules.tick_size,
+                    )
 
                 if isinstance(decision, ExitSignal):
                     signals_log.append(
@@ -224,11 +284,7 @@ def run_trading_cycle(
 
                     total_sold = fill.filled_qty
                     total_proceeds = fill.filled_qty * fill.avg_price
-                    total_fee = (
-                        fill.fee
-                        if fill.fee_currency.upper() == quote
-                        else fill.fee * fill.avg_price
-                    )
+                    total_fee = _fee_in_quote(fill, quote)
 
                     remaining = max(Decimal("0"), sell_qty - fill.filled_qty)
                     if (remaining * book.best_bid) >= rules.min_amount:
@@ -238,11 +294,7 @@ def run_trading_cycle(
                             mkt_fill = adapter.place_market_order(sym, "SELL", mkt_qty, mkt_cid)
                             total_sold += mkt_fill.filled_qty
                             total_proceeds += mkt_fill.filled_qty * mkt_fill.avg_price
-                            total_fee += (
-                                mkt_fill.fee
-                                if mkt_fill.fee_currency.upper() == quote
-                                else mkt_fill.fee * mkt_fill.avg_price
-                            )
+                            total_fee += _fee_in_quote(mkt_fill, quote)
 
                     if sell_qty > Decimal("0") and total_sold <= Decimal("0"):
                         err_msg = f"{sym}: trend exit order unfilled (sell_qty={sell_qty})"
@@ -255,6 +307,71 @@ def run_trading_cycle(
                                 halted=True,
                                 halt_type="OPERATIONAL",
                                 halt_reason=f"EXIT_ORDER_UNFILLED:{sym}",
+                            )
+                        continue
+
+                    remaining_after_exit = max(Decimal("0"), sell_qty - total_sold)
+                    if sell_qty > Decimal("0") and (remaining_after_exit * book.best_bid) >= rules.min_amount:
+                        rem_qty = floor_to_scale(remaining_after_exit, rules.quantity_scale)
+                        avg_exit_price = (
+                            total_proceeds / total_sold if total_sold > Decimal("0") else book.best_bid
+                        )
+                        net_proceeds = total_proceeds - total_fee
+                        sold_ratio = (total_sold / pos.qty) if pos.qty > Decimal("0") else Decimal("1")
+                        sold_entry_fee = pos.entry_fee_usdt * sold_ratio
+                        rem_entry_fee = max(Decimal("0"), pos.entry_fee_usdt - sold_entry_fee)
+                        partial_cost_basis = (total_sold * pos.entry_price) + sold_entry_fee
+                        partial_pnl = net_proceeds - partial_cost_basis
+
+                        positions[sym] = store.upsert_position_and_event(
+                            sym,
+                            pos.revision,
+                            status="OPEN",
+                            strategy_name=pos.strategy_name,
+                            qty=rem_qty,
+                            entry_price=pos.entry_price,
+                            entry_fee_usdt=rem_entry_fee,
+                            entry_at=pos.entry_at,
+                            smart_order_id="",
+                            stop_price=pos.stop_price,
+                            initial_stop_price=pos.initial_stop_price,
+                            cooldown_until_candle_at=pos.cooldown_until_candle_at,
+                            event=PositionEventDoc(
+                                event_id=f"exit_{uuid.uuid4().hex[:12]}",
+                                event_type="EXIT_TREND",
+                                strategy_name=pos.strategy_name or strategy.name,
+                                exit_reason=f"{decision.reason}_PARTIAL_UNFILLED",
+                                qty=total_sold,
+                                price=avg_exit_price,
+                                fee_usdt=total_fee,
+                                realized_pnl_usdt=partial_pnl,
+                                smart_order_id=pos.smart_order_id,
+                                client_order_id=ioc_cid,
+                            ),
+                        )
+                        free_usdt += net_proceeds
+                        err_msg = (
+                            f"{sym}: trend exit partially unfilled (sold {total_sold}/{sell_qty}, "
+                            f"remaining {rem_qty})"
+                        )
+                        errors_log.append(err_msg)
+                        actions_log.append(
+                            {
+                                "action": "EXIT_ORDER_PARTIAL_UNFILLED",
+                                "symbol": sym,
+                                "sold_qty": str(total_sold),
+                                "remaining_qty": str(rem_qty),
+                            }
+                        )
+                        alerts.append(
+                            f"CRITICAL: {err_msg}; position remains OPEN (unprotected) and bot HALTED_SOFT."
+                        )
+                        if not runtime.halted:
+                            runtime = store.update_runtime_config(
+                                runtime.revision,
+                                halted=True,
+                                halt_type="OPERATIONAL",
+                                halt_reason=f"EXIT_ORDER_PARTIAL_UNFILLED:{sym}",
                             )
                         continue
 
@@ -356,14 +473,32 @@ def run_trading_cycle(
                     if pos.cooldown_until_candle_at is not None and candle_close_dt < pos.cooldown_until_candle_at:
                         cooldown_bars_rem = 1
 
-                    cand = strategy.evaluate_entry(
-                        symbol=sym,
-                        candles=candles,
-                        bar_index=bar_idx,
-                        prepared=prepared_by_sym[sym],
-                        has_open_position=False,
-                        cooldown_remaining_bars=cooldown_bars_rem,
-                    )
+                    if mtf_enabled:
+                        regime_candles = regime_candles_by_symbol[sym]
+                        regime_idx = latest_closed_regime_index(candles[bar_idx], regime_candles)
+                        cand = evaluate_mtf_entry(
+                            strategy=strategy,
+                            symbol=sym,
+                            entry_candles=candles,
+                            entry_bar_index=bar_idx,
+                            entry_prepared=prepared_by_sym[sym],
+                            regime_candles=regime_candles,
+                            regime_bar_index=regime_idx,
+                            regime_prepared=regime_prepared_by_sym[sym],
+                            regime_interval=config.strategy.mtf.regime_interval,
+                            allow_regime_bar_entry=config.strategy.mtf.allow_regime_bar_entry,
+                            has_open_position=False,
+                            cooldown_remaining_bars=cooldown_bars_rem,
+                        )
+                    else:
+                        cand = strategy.evaluate_entry(
+                            symbol=sym,
+                            candles=candles,
+                            bar_index=bar_idx,
+                            prepared=prepared_by_sym[sym],
+                            has_open_position=False,
+                            cooldown_remaining_bars=cooldown_bars_rem,
+                        )
                     if cand is not None:
                         candidates.append(cand)
                         signals_log.append(
@@ -386,7 +521,6 @@ def run_trading_cycle(
                     if runtime.mode == "SHADOW"
                     else config.exchange.fee_estimate_pct
                 )
-                min_reserve_usdt = effective_equity * config.risk.min_quote_reserve_pct
 
                 for cand in ranked:
                     sym = cand.symbol
@@ -397,9 +531,11 @@ def run_trading_cycle(
                         actions_log.append({"action": "SKIPPED_INVALID_STOP", "symbol": sym})
                         continue
 
-                    effective_free_for_sizing = free_usdt - (
-                        max(Decimal("0"), free_usdt - min_reserve_usdt)
-                        * (fee_rate / (Decimal("1") + fee_rate))
+                    effective_free_for_sizing = adjust_free_quote_for_entry_fee(
+                        free_quote_usdt=free_usdt,
+                        effective_equity_usdt=effective_equity,
+                        fee_rate=fee_rate,
+                        risk_cfg=config.risk,
                     )
                     sizing = calculate_position_size(
                         effective_equity_usdt=effective_equity,
@@ -520,11 +656,7 @@ def run_trading_cycle(
                                 emergency_fill = adapter.place_market_order(
                                     sym, "SELL", floored_qty, emergency_client_order_id
                                 )
-                                emergency_fee_usdt = (
-                                    emergency_fill.fee
-                                    if emergency_fill.fee_currency.upper() == quote
-                                    else emergency_fill.fee * emergency_fill.avg_price
-                                )
+                                emergency_fee_usdt = _fee_in_quote(emergency_fill, quote)
                                 emergency_pnl = (
                                     (emergency_fill.filled_qty * emergency_fill.avg_price) - emergency_fee_usdt
                                 ) - ((fill.filled_qty * fill.avg_price) + entry_fee_usdt)
@@ -619,17 +751,23 @@ def run_trading_cycle(
                             f"PARTIAL_FILL_DUST {sym}: filled {floored_qty} (< minAmount {rules.min_amount}); no position opened."
                         )
 
-            if free_usdt != recon.free_usdt or portfolio.consecutive_errors != 0:
+            if not errors_log:
+                if free_usdt != recon.free_usdt or portfolio.consecutive_errors != 0:
+                    portfolio = store.update_portfolio_state(
+                        portfolio.revision,
+                        free_usdt=free_usdt,
+                        consecutive_errors=0,
+                    )
+            elif free_usdt != recon.free_usdt:
                 portfolio = store.update_portfolio_state(
                     portfolio.revision,
                     free_usdt=free_usdt,
-                    consecutive_errors=0,
                 )
 
             open_count = sum(1 for p in positions.values() if p.status == "OPEN")
             hb_hour = config.telegram.daily_heartbeat_utc_hour
-            boundary_hour = (ref_candle_close_dt + timedelta(seconds=1)).hour
-            is_heartbeat = hb_hour >= 0 and boundary_hour == hb_hour
+            boundary_dt = ref_candle_close_dt + timedelta(seconds=1)
+            is_heartbeat = hb_hour >= 0 and boundary_dt.hour == hb_hour and boundary_dt.minute == 0
             should_notify = bool(alerts or errors_log or is_heartbeat)
             notification_text = _format_cycle_notification(
                 mode=runtime.mode,
@@ -736,15 +874,13 @@ def execute_flatten(
         pos = active_snapshot.positions[sym]
         bal = balances.get(rules.base_asset.upper())
         avail_qty = floor_to_scale(bal.total if bal else Decimal("0"), rules.quantity_scale)
-        book = adapter.get_orderbook_top(sym)
 
-        if avail_qty > Decimal("0") and (avail_qty * book.best_bid) >= rules.min_amount:
-            try:
+        try:
+            book = adapter.get_orderbook_top(sym)
+            if avail_qty > Decimal("0") and (avail_qty * book.best_bid) >= rules.min_amount:
                 cid = _client_order_id("flt", sym)
                 fill = adapter.place_market_order(sym, "SELL", avail_qty, cid)
-                fee_usdt = (
-                    fill.fee if fill.fee_currency.upper() == quote else fill.fee * fill.avg_price
-                )
+                fee_usdt = _fee_in_quote(fill, quote)
                 net_proceeds = (fill.filled_qty * fill.avg_price) - fee_usdt
                 cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
                 pnl = net_proceeds - cost_basis if pos.status == "OPEN" else Decimal("0")
@@ -779,35 +915,35 @@ def execute_flatten(
                 else:
                     store.append_position_event(sym, ev)
                 liquidated.append(f"{sym}: {fill.filled_qty} @ {fill.avg_price:.4f}")
-            except Exception as exc:
-                errors.append(f"{sym}: {exc}")
-        elif pos.status == "OPEN":
-            store.upsert_position_and_event(
-                sym,
-                pos.revision,
-                status="FLAT",
-                strategy_name="",
-                qty=Decimal("0"),
-                entry_price=Decimal("0"),
-                entry_fee_usdt=Decimal("0"),
-                entry_at=None,
-                smart_order_id="",
-                stop_price=Decimal("0"),
-                initial_stop_price=Decimal("0"),
-                cooldown_until_candle_at=pos.cooldown_until_candle_at,
-                event=PositionEventDoc(
-                    event_id=f"flt_{uuid.uuid4().hex[:12]}",
-                    event_type="EXIT_FLATTEN",
-                    strategy_name=pos.strategy_name or config.strategy.active_strategy,
-                    exit_reason="OPERATOR_FLATTEN_ZERO_BAL",
+            elif pos.status == "OPEN":
+                store.upsert_position_and_event(
+                    sym,
+                    pos.revision,
+                    status="FLAT",
+                    strategy_name="",
                     qty=Decimal("0"),
-                    price=Decimal("0"),
-                    fee_usdt=Decimal("0"),
-                    realized_pnl_usdt=Decimal("0"),
-                    smart_order_id=pos.smart_order_id,
-                    client_order_id="",
-                ),
-            )
+                    entry_price=Decimal("0"),
+                    entry_fee_usdt=Decimal("0"),
+                    entry_at=None,
+                    smart_order_id="",
+                    stop_price=Decimal("0"),
+                    initial_stop_price=Decimal("0"),
+                    cooldown_until_candle_at=pos.cooldown_until_candle_at,
+                    event=PositionEventDoc(
+                        event_id=f"flt_{uuid.uuid4().hex[:12]}",
+                        event_type="EXIT_FLATTEN",
+                        strategy_name=pos.strategy_name or config.strategy.active_strategy,
+                        exit_reason="OPERATOR_FLATTEN_ZERO_BAL",
+                        qty=Decimal("0"),
+                        price=Decimal("0"),
+                        fee_usdt=Decimal("0"),
+                        realized_pnl_usdt=Decimal("0"),
+                        smart_order_id=pos.smart_order_id,
+                        client_order_id="",
+                    ),
+                )
+        except Exception as exc:
+            errors.append(f"{sym}: {exc}")
 
     runtime = active_snapshot.runtime
     if not runtime.halted or runtime.halt_reason != "OPERATOR_FLATTEN":

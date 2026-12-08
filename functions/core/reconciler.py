@@ -165,8 +165,13 @@ def reconcile_state(
     triggered_stops: list[str] = []
     pruned_virtual_ids: list[str] = []
     unprotected_reasons: list[str] = []
+    cooldown_interval_seconds = (
+        config.strategy.mtf.regime_interval_seconds
+        if config.strategy.mtf.enabled
+        else config.exchange.candle_interval_seconds
+    )
     cooldown_delta = timedelta(
-        seconds=config.strategy.common.reentry_cooldown_bars * config.exchange.candle_interval_seconds
+        seconds=config.strategy.common.reentry_cooldown_bars * cooldown_interval_seconds
     )
 
     for sym, pos in list(positions.items()):
@@ -188,7 +193,11 @@ def reconcile_state(
             else:
                 stop_info = adapter.get_stop_order(pos.smart_order_id)
 
-        balance_gone = (bal_total * mark_price) < min_amt
+        balance_gone = (
+            bal_total <= Decimal("0")
+            if mark_price <= Decimal("0")
+            else (bal_total * mark_price) < min_amt
+        )
         stop_triggered = stop_info is not None and stop_info.state == "TRIGGERED"
         stop_missing_and_flat = balance_gone and (stop_info is None or stop_info.state != "PENDING")
 

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any, Callable
 import httpx
 import pytest
 
@@ -36,8 +37,10 @@ def _llm_cfg() -> LlmConfig:
     return LlmConfig(
         model_id="gemini-3.8-flash",
         temperature=0.0,
+        thinking_level="MINIMAL",
         timeout_seconds=10,
         max_output_tokens=300,
+        health_max_output_tokens=128,
         rate_limit_requests_per_second=10.0,
         rate_limit_burst=10,
         max_retries=0,
@@ -165,19 +168,19 @@ class _FakeGenAiResponse:
 
 
 class _FakeModels:
-    def __init__(self, fn) -> None:
+    def __init__(self, fn: Callable[[str, str, Any], _FakeGenAiResponse]) -> None:
         self._fn = fn
         self.calls = 0
         self.last_contents = ""
 
-    def generate_content(self, *, model, contents, config):
+    def generate_content(self, *, model: str, contents: str, config: Any) -> _FakeGenAiResponse:
         self.calls += 1
         self.last_contents = contents
         return self._fn(model, contents, config)
 
 
 class _FakeGenAiClient:
-    def __init__(self, fn) -> None:
+    def __init__(self, fn: Callable[[str, str, Any], _FakeGenAiResponse]) -> None:
         self.models = _FakeModels(fn)
 
 
@@ -248,3 +251,83 @@ def test_veto_gate_fails_closed_on_total_news_outage_and_llm_errors() -> None:
     assert res_ok.approved is True
     assert res_ok.tokens_in == 120
     assert res_ok.tokens_out == 35
+
+
+def test_news_check_feeds_and_llm_health_check() -> None:
+    rss_ok = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><item>
+      <title>Market update</title>
+      <pubDate>Mon, 07 Dec 2026 10:00:00 GMT</pubDate>
+    </item></channel></rss>"""
+
+    def handler_partial(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/a.xml":
+            return httpx.Response(200, text=rss_ok)
+        return httpx.Response(503, text="unavailable")
+
+    partial_fetcher = NewsFetcher(
+        _news_cfg(),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler_partial)),
+    )
+    partial_res = partial_fetcher.check_feeds()
+    assert partial_res.successful_feeds == ("FeedA",)
+    assert "FeedB" in partial_res.failed_feeds
+    assert partial_res.all_feeds_failed is False
+
+    down_fetcher = NewsFetcher(
+        _news_cfg(),
+        http_client=httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(500, text="err"))),
+    )
+    down_res = down_fetcher.check_feeds()
+    assert down_res.all_feeds_failed is True
+
+    # LLM health_check: OK, malformed JSON, and API exception
+    ok_gate = LlmVetoGate(
+        _llm_cfg(),
+        api_key="k",
+        genai_client=_FakeGenAiClient(lambda *a: _FakeGenAiResponse('{"status":"OK"}')),
+    )
+    ok_health = ok_gate.health_check()
+    assert ok_health.ok is True
+    assert ok_health.model_id == "gemini-3.8-flash"
+    assert ok_health.error == ""
+
+    bad_gate = LlmVetoGate(
+        _llm_cfg(),
+        api_key="k",
+        genai_client=_FakeGenAiClient(lambda *a: _FakeGenAiResponse('{"status":"NOPE"}')),
+    )
+    bad_health = bad_gate.health_check()
+    assert bad_health.ok is False
+    assert "Unexpected health-check payload" in bad_health.error
+
+    def _raise_api(*args: Any) -> _FakeGenAiResponse:
+        raise RuntimeError("404 model not found")
+
+    err_gate = LlmVetoGate(
+        _llm_cfg(),
+        api_key="k",
+        genai_client=_FakeGenAiClient(_raise_api),
+    )
+    err_health = err_gate.health_check()
+    assert err_health.ok is False
+    assert "API error: 404 model not found" in err_health.error
+
+    # Markdown-fenced JSON succeeds in both health_check() and evaluate()
+    fenced_gate = LlmVetoGate(
+        _llm_cfg(),
+        api_key="k",
+        genai_client=_FakeGenAiClient(lambda *a: _FakeGenAiResponse('```json\n{"status":"OK"}\n```')),
+    )
+    fenced_health = fenced_gate.health_check()
+    assert fenced_health.ok is True
+
+    # Diagnostic raw snippet included when non-JSON text is returned
+    nonjson_gate = LlmVetoGate(
+        _llm_cfg(),
+        api_key="k",
+        genai_client=_FakeGenAiClient(lambda *a: _FakeGenAiResponse("<html>bad gateway</html>")),
+    )
+    nonjson_health = nonjson_gate.health_check()
+    assert nonjson_health.ok is False
+    assert "raw='<html>bad gateway</html>'" in nonjson_health.error

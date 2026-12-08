@@ -1,15 +1,19 @@
 """Unit tests for authenticated Telegram webhook, allowlists, and two-step confirmations."""
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import re
+from typing import Any, Callable, Sequence
 import httpx
 
 from adapters.base import Balance, Candle, CurrencyHealth, MarketRules, OrderBookTop, OrderFill
 from config import load_config
+from llm.news_fetcher import NewsFetchResult
+from llm.veto_gate import LlmHealthCheckResult
 from ops.secrets import OpsSecrets
-from ops.store import FirestoreStore, LlmDecisionDoc, PositionEventDoc
+from ops.store import CycleRecordDoc, FirestoreStore, LlmDecisionDoc, PositionEventDoc
 from ops.telegram import TelegramClient, TelegramWebhookHandler
 from tests.fakes import FakeFirestoreClient
 
@@ -19,46 +23,80 @@ class _TgMockAdapter:
         self._now = now
         self.balances = {"USDT": Balance("USDT", Decimal("300"), Decimal("0")), "BTC": Balance("BTC", Decimal("0.001"), Decimal("0"))}
         self.sold: list[str] = []
+        self.fail_balances = False
+        self.degraded_symbols: set[str] = set()
 
-    def get_market_rules(self, symbols):
-        return {s: MarketRules(s, s.split("_")[0], "USDT", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL") for s in symbols}
+    def get_market_rules(self, symbols: Sequence[str]) -> dict[str, MarketRules]:
+        return {
+            s: MarketRules(
+                s,
+                s.split("_")[0],
+                "USDT",
+                2,
+                6,
+                Decimal("1"),
+                Decimal("0.0001"),
+                "MAINTENANCE" if s in self.degraded_symbols else "NORMAL",
+            )
+            for s in symbols
+        }
 
-    def get_currency_health(self, assets):
+    def get_currency_health(self, assets: Sequence[str]) -> dict[str, CurrencyHealth]:
         return {a: CurrencyHealth(a, True, True, True, "NORMAL") for a in assets}
 
-    def get_candles(self, symbol, interval, limit, start_time_ms=None, end_time_ms=None):
+    def get_candles(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int,
+        start_time_ms: int | None = None,
+        end_time_ms: int | None = None,
+    ) -> list[Candle]:
         close_ms = int((self._now - timedelta(minutes=1)).timestamp() * 1000)
         return [Candle(close_ms - 14400000, close_ms, Decimal("100000"), Decimal("100000"), Decimal("100000"), Decimal("100000"), Decimal("1"), Decimal("100000"))]
 
-    def get_orderbook_top(self, symbol):
+    def get_orderbook_top(self, symbol: str) -> OrderBookTop:
         return OrderBookTop(symbol, Decimal("100000"), Decimal("1"), Decimal("100100"), Decimal("1"), 1700000000000)
 
-    def get_balances(self):
+    def get_balances(self) -> dict[str, Balance]:
+        if self.fail_balances:
+            raise RuntimeError("Invalid Poloniex API signature")
         return dict(self.balances)
 
-    def get_wallet_activity(self, start_time_ms, end_time_ms):
+    def get_wallet_activity(self, start_time_ms: int, end_time_ms: int) -> list[Any]:
         return []
 
-    def place_market_order(self, symbol, side, quantity, client_order_id):
+    def place_market_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: Decimal,
+        client_order_id: str,
+    ) -> OrderFill:
         self.sold.append(symbol)
         self.balances["BTC"] = Balance("BTC", Decimal("0"), Decimal("0"))
         self.balances["USDT"] = Balance("USDT", Decimal("400"), Decimal("0"))
         return OrderFill("m1", client_order_id, symbol, side, quantity, Decimal("100000"), Decimal("0.2"), "USDT", "FILLED")
 
-    def cancel_all_open_orders(self, symbols=None):
+    def cancel_all_open_orders(self, symbols: Sequence[str] | None = None) -> None:
         return None
 
-    def cancel_all_stop_orders(self, symbols=None):
+    def cancel_all_stop_orders(self, symbols: Sequence[str] | None = None) -> None:
         return None
 
-    def list_open_stop_orders(self):
+    def list_open_stop_orders(self) -> list[Any]:
         return []
 
-    def get_stop_order(self, smart_order_id):
+    def get_stop_order(self, smart_order_id: str) -> None:
         return None
 
 
-def _setup_handler(clock: list[datetime]):
+def _setup_handler(
+    clock: list[datetime],
+    *,
+    news_fetcher_factory: Callable[[], Any] | None = None,
+    veto_gate_factory: Callable[[], Any] | None = None,
+) -> tuple[Any, FakeFirestoreClient, FirestoreStore, _TgMockAdapter, TelegramWebhookHandler, list[tuple[int, str]]]:
     cfg = load_config()
     db = FakeFirestoreClient(clock_fn=lambda: clock[0])
     store = FirestoreStore(db, now_fn=lambda: clock[0])
@@ -91,9 +129,11 @@ def _setup_handler(clock: list[datetime]):
         store=store,
         adapter_factory=lambda mode: adapter,
         telegram_client=tg_client,
+        news_fetcher_factory=news_fetcher_factory,
+        veto_gate_factory=veto_gate_factory,
         now_fn=lambda: clock[0],
     )
-    return cfg, store, adapter, handler, sent_messages
+    return cfg, db, store, adapter, handler, sent_messages
 
 
 def _msg_body(text: str, *, chat_id: int = 111, user_id: int = 222) -> bytes:
@@ -102,7 +142,7 @@ def _msg_body(text: str, *, chat_id: int = 111, user_id: int = 222) -> bytes:
 
 def test_webhook_rejects_bad_auth_and_oversized_payload() -> None:
     clock = [datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)]
-    cfg, _, _, handler, _ = _setup_handler(clock)
+    cfg, _, _, _, handler, _ = _setup_handler(clock)
 
     assert handler.handle_request(method="GET", headers={}, raw_body=b"")[0] == 405
     assert handler.handle_request(
@@ -129,7 +169,7 @@ def test_webhook_rejects_bad_auth_and_oversized_payload() -> None:
 
 def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
     clock = [datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)]
-    cfg, store, adapter, handler, sent = _setup_handler(clock)
+    cfg, _, store, adapter, handler, sent = _setup_handler(clock)
     hdrs = {"x-telegram-bot-api-secret-token": "wh_secret_123"}
 
     # Open a BTC position in store matching adapter's 0.001 BTC balance.
@@ -198,3 +238,130 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
     )
     assert status_non_ascii == 200
     assert "Invalid or missing flatten confirmation nonce" in sent[-1][1]
+
+
+class _FakeNewsProbe:
+    def __init__(self, result: NewsFetchResult) -> None:
+        self._result = result
+
+    def check_feeds(self) -> NewsFetchResult:
+        return self._result
+
+
+class _FakeLlmProbe:
+    def __init__(self, result: LlmHealthCheckResult) -> None:
+        self._result = result
+
+    def health_check(self) -> LlmHealthCheckResult:
+        return self._result
+
+
+def test_telegram_health_command_healthy_degraded_unhealthy_and_readonly() -> None:
+    clock = [datetime(2026, 12, 8, 10, 15, tzinfo=timezone.utc)]
+    news_state = [
+        NewsFetchResult((), ("CoinDesk", "Cointelegraph", "Decrypt", "The Block"), {}, all_feeds_failed=False)
+    ]
+    llm_state = [LlmHealthCheckResult(ok=True, model_id="gemini-3.8-flash", latency_ms=145)]
+
+    cfg, db, store, adapter, handler, sent = _setup_handler(
+        clock,
+        news_fetcher_factory=lambda: _FakeNewsProbe(news_state[0]),
+        veto_gate_factory=lambda: _FakeLlmProbe(llm_state[0]),
+    )
+    hdrs = {"x-telegram-bot-api-secret-token": "wh_secret_123"}
+
+    # Save a fresh cycle at 10:01 UTC (14 minutes before clock)
+    clock_cycle = datetime(2026, 12, 8, 10, 1, tzinfo=timezone.utc)
+    orig_clock = clock[0]
+    clock[0] = clock_cycle
+    store.save_cycle(
+        CycleRecordDoc(
+            cycle_id="cyc_1001",
+            strategy_name="supertrend_rsi",
+            candle_close_at=clock_cycle,
+            equity_usdt=Decimal("400.00"),
+            signals=[],
+            actions=[],
+            errors=[],
+            duration_ms=420,
+        )
+    )
+    clock[0] = orig_clock
+
+    # 1. HEALTHY state + verify strictly 0 Firestore writes
+    docs_before = deepcopy(db._docs)
+    status, _ = handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/health"))
+    assert status == 200
+    assert db._docs == docs_before
+    reply_ok = sent[-1][1]
+    assert "Health: HEALTHY (SHADOW)" in reply_ok
+    assert "[OK] Runtime: active | supertrend_rsi (MTF HOUR_4->HOUR_1) | errs=0" in reply_ok
+    assert "[OK] Scheduler: last cycle 14m ago (errors=0, 420ms)" in reply_ok
+    assert "[OK] Exchange: Poloniex 4/4 pairs tradable, quote USDT OK" in reply_ok
+    assert "[OK] News: 4/4 RSS feeds reachable" in reply_ok
+    assert "[OK] LLM: gemini-3.8-flash OK (145ms)" in reply_ok
+
+    # 2. DEGRADED state (stale cycle + partial RSS failure + 1 degraded pair)
+    clock[0] = clock_cycle + timedelta(hours=3)
+    adapter.degraded_symbols = {"LINK_USDT"}
+    news_state[0] = NewsFetchResult(
+        (),
+        ("CoinDesk", "Cointelegraph", "Decrypt"),
+        {"The Block": "HTTP 503"},
+        all_feeds_failed=False,
+    )
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/health"))
+    reply_warn = sent[-1][1]
+    assert "Health: DEGRADED (SHADOW)" in reply_warn
+    assert "[WARN] Scheduler:" in reply_warn
+    assert "[WARN] Exchange: Poloniex 3/4 pairs tradable" in reply_warn
+    assert "[WARN] News: 3/4 RSS feeds reachable (failed: The Block)" in reply_warn
+
+    # 3. UNHEALTHY state (LLM error + CANARY private auth failure)
+    adapter.degraded_symbols = set()
+    adapter.fail_balances = True
+    snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
+    store.update_runtime_config(snap.runtime.revision, mode="CANARY")
+    llm_state[0] = LlmHealthCheckResult(
+        ok=False,
+        model_id="gemini-3.8-flash",
+        latency_ms=80,
+        error="404 model not found",
+    )
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/health"))
+    reply_fail = sent[-1][1]
+    assert "Health: UNHEALTHY (CANARY)" in reply_fail
+    assert "[FAIL] Exchange: probe failed (Invalid Poloniex API signature)" in reply_fail
+    assert "[FAIL] LLM: gemini-3.8-flash FAIL (404 model not found)" in reply_fail
+
+
+def test_telegram_resume_confirm_rechecks_nonce_and_halt_under_lock() -> None:
+    clock = [datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)]
+    cfg, _, store, adapter, handler, sent = _setup_handler(clock)
+    adapter.balances = {"USDT": Balance("USDT", Decimal("400"), Decimal("0"))}
+    hdrs = {"x-telegram-bot-api-secret-token": "wh_secret_123"}
+
+    snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
+    store.update_runtime_config(snap.runtime.revision, halted=True, halt_type="FINANCIAL", halt_reason="MaxDD")
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/resume"))
+    m = re.search(r"/resume confirm ([0-9a-f]+)", sent[-1][1])
+    assert m is not None
+    nonce = m.group(1)
+
+    # First confirm succeeds; replaying the exact same nonce after halt cleared returns already active.
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/resume confirm {nonce}"))
+    assert store.load_runtime_config().halted is False
+
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/resume confirm {nonce}"))
+    assert "already active" in sent[-1][1]
+
+    # If halt is active again, a previously expired nonce (even after lock re-check) is rejected.
+    snap2 = store.load_cycle_snapshot(cfg.exchange.watchlist)
+    store.update_runtime_config(snap2.runtime.revision, halted=True, halt_type="FINANCIAL", halt_reason="MaxDD")
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/resume"))
+    m2 = re.search(r"/resume confirm ([0-9a-f]+)", sent[-1][1])
+    assert m2 is not None
+    clock[0] = clock[0] + timedelta(seconds=cfg.execution.confirm_nonce_ttl_seconds + 5)
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/resume confirm {m2.group(1)}"))
+    assert "expired" in sent[-1][1].lower()
+    assert store.load_runtime_config().halted is True

@@ -227,3 +227,67 @@ def test_dual_ema_adx_entry_and_bearish_cross_exit() -> None:
     )
     assert isinstance(exit_sig, ExitSignal)
     assert exit_sig.reason == "DUAL_EMA_BEARISH_CROSS"
+
+
+def test_supertrend_atr_reuse_parity_and_bounds_safety() -> None:
+    candles = [
+        _bar(i, str(100 + i), str(103 + i), str(99 + i), str(102 + i))
+        for i in range(12)
+    ]
+    common_same = _common_cfg()  # atr_period = 2
+    strat_same = SupertrendRsiStrategy(
+        params=SupertrendRsiConfig(
+            trend_ema_period=3,
+            st_atr_period=2,
+            st_multiplier=Decimal("1.5"),
+            rsi_period=2,
+            rsi_min=Decimal("40"),
+            rsi_max=Decimal("95"),
+            require_fresh_flip=False,
+        ),
+        common=common_same,
+    )
+    prep_same = strat_same.prepare(candles)
+    st_lines_direct, st_dirs_direct = compute_supertrend_series(candles, 2, Decimal("1.5"))
+    assert prep_same.st_lines == st_lines_direct
+    assert prep_same.st_directions == st_dirs_direct
+
+    # Different ATR periods must compute distinct series cleanly.
+    strat_diff = SupertrendRsiStrategy(
+        params=SupertrendRsiConfig(
+            trend_ema_period=3,
+            st_atr_period=4,
+            st_multiplier=Decimal("1.5"),
+            rsi_period=2,
+            rsi_min=Decimal("40"),
+            rsi_max=Decimal("95"),
+            require_fresh_flip=False,
+        ),
+        common=common_same,
+    )
+    prep_diff = strat_diff.prepare(candles)
+    assert prep_diff.st_lines != prep_diff.stop_atrs
+
+    # Out-of-bounds bar_index returns None safely instead of raising IndexError.
+    assert (
+        strat_same.evaluate_entry(
+            symbol="BTC_USDT",
+            candles=candles,
+            bar_index=999,
+            prepared=prep_same,
+            has_open_position=False,
+            cooldown_remaining_bars=0,
+        )
+        is None
+    )
+    assert (
+        strat_same.evaluate_open(
+            symbol="BTC_USDT",
+            candles=candles,
+            bar_index=-1,
+            prepared=prep_same,
+            current_stop_price=Decimal("90"),
+            tick_size=Decimal("0.01"),
+        )
+        is None
+    )

@@ -79,7 +79,12 @@ class KeltnerBreakoutStrategy:
         has_open_position: bool,
         cooldown_remaining_bars: int,
     ) -> EntryCandidate | None:
-        if has_open_position or cooldown_remaining_bars > 0:
+        if (
+            has_open_position
+            or cooldown_remaining_bars > 0
+            or bar_index < 0
+            or bar_index >= len(candles)
+        ):
             return None
 
         trend_ema = prepared.trend_emas[bar_index]
@@ -130,6 +135,8 @@ class KeltnerBreakoutStrategy:
         current_stop_price: Decimal,
         tick_size: Decimal,
     ) -> ExitSignal | RatchetSignal | None:
+        if bar_index < 0 or bar_index >= len(candles):
+            return None
         close = candles[bar_index].close
         ch_ema = prepared.channel_emas[bar_index]
         ch_atr = prepared.channel_atrs[bar_index]
@@ -151,3 +158,22 @@ class KeltnerBreakoutStrategy:
             tick_size=tick_size,
             common_cfg=self._common,
         )
+
+    def is_regime_bullish(
+        self,
+        *,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: KeltnerBreakoutPrepared,
+    ) -> bool:
+        if bar_index < 0 or bar_index >= len(candles):
+            return False
+        trend_ema = prepared.trend_emas[bar_index]
+        if trend_ema is None:
+            return False
+        return candles[bar_index].close > trend_ema
+
+    def stop_atr_at(self, prepared: KeltnerBreakoutPrepared, bar_index: int) -> Decimal | None:
+        if bar_index < 0 or bar_index >= len(prepared.stop_atrs):
+            return None
+        return prepared.stop_atrs[bar_index]

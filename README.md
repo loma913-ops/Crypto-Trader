@@ -1,6 +1,6 @@
 # Autonomous Spot Crypto Trading Agent
 
-A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable 4-hour trend-following strategies (configurable via `config/agent_config.toml`) on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
+A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable single-timeframe or multi-timeframe (4-hour regime + 1-hour entry) trend-following strategies (configurable via `config/agent_config.toml`) on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
 
 ## Table of Contents
 
@@ -14,11 +14,11 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 
 ## 1. Key Features
 
-- **Pluggable Strategy Registry:** Five config-selected pure-Python `Decimal` strategies (`supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, and strictly causal `ichimoku`) sharing unified ATR stops and cooldowns.
+- **Pluggable Strategy Registry & MTF Mode:** Five config-selected pure-Python `Decimal` strategies (`supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, and strictly causal `ichimoku`) with optional composable Multi-Timeframe (MTF) execution (`HOUR_4` regime/exits/ATR stops + `HOUR_1` entry timing).
 - **Portable Exchange Layer:** Isolated `ExchangeAdapter` interface with a full Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private), a conservative Firestore-backed `PaperAdapter` for `SHADOW` mode, and shared `TokenBucketRateLimiter` + `Retry-After` handling.
 - **Fail-Closed LLM Veto Gate:** On-demand `gemini-3.8-flash` (`google-genai`) qualitative filter fed by `defusedxml`-sanitized keyless RSS feeds and Poloniex venue health flags, failing closed on outages or invalid JSON.
 - **Transactional Firestore State & Lockdown:** Native UTC `Timestamp` persistence, optimistic `revision` concurrency, append-only position event ledgers, and deny-all client `firestore.rules`.
-- **Authenticated Telegram Controls:** Secret-token and sender-allowlisted webhook supporting `/status`, `/pause`, `/resume` (with two-step nonce confirmation on financial halts), `/sync`, `/flatten`, and `/llm`, plus daily `00:00 UTC` heartbeats.
+- **Authenticated Telegram Controls:** Secret-token and sender-allowlisted webhook supporting `/status`, `/pause`, `/resume` (with two-step nonce confirmation on financial halts), `/sync`, `/flatten`, `/llm`, and read-only `/health` diagnostics, plus daily `00:00 UTC` heartbeats.
 - **Fail-Fast Configuration:** Strict TOML config validation (`config/agent_config.toml`) with zero hardcoded parameter fallbacks.
 
 ## 2. Architecture Overview
@@ -34,7 +34,7 @@ flowchart TD
         EXEC --> STRAT["core/strategies/ (supertrend_rsi + Risk Engine)"]
         EXEC --> VETO["llm/veto_gate.py (gemini-3.8-flash Fail-Closed)"]
         VETO --> NEWS["llm/news_fetcher.py (defusedxml RSS + Venue Health)"]
-        TG_FN --> TG["ops/telegram.py (Auth + 6 Commands + Alerts)"]
+        TG_FN --> TG["ops/telegram.py (Auth + 7 Commands + Alerts)"]
         TG --> RECON
         TG --> EXEC
     end
@@ -73,7 +73,7 @@ Crypto-Trader/
 │   │   ├── executor.py                 # Trading cycle orchestrator, IOC/Smart Order execution, flatten
 │   │   ├── risk.py                     # Position sizing, precision rounding & circuit breakers
 │   │   ├── strategy.py                 # Strategy facade re-exporting registry & contracts
-│   │   └── strategies/                 # Pluggable pure-Python Decimal strategies & indicators
+│   │   └── strategies/                 # Pluggable pure-Python Decimal strategies, MTF coordinator & indicators
 │   ├── llm/
 │   │   ├── news_fetcher.py             # Keyless RSS/Atom aggregator via defusedxml & rate limiting
 │   │   └── veto_gate.py                # Fail-closed Gemini Developer API veto gate (google-genai)
@@ -94,6 +94,7 @@ Crypto-Trader/
 │   └── verify_poloniex_readonly.py     # Read-only Poloniex private balance & wallet activity verifier
 ├── reports/
 │   ├── strategy_backtest_summary.md    # Active strategy validation & Canary feasibility summary
+│   ├── strategy_backtest_trades.md     # Full chronological buy/sell trade log for visual inspection
 │   ├── strategy_comparison.md          # Head-to-head 5-strategy comparison report
 │   └── optimization_report.md          # Read-only plateau optimization & Holdout verdicts
 ├── tests/                              # Stage 1 + Stage 2 Pytest unit and integration test suite
@@ -117,13 +118,13 @@ uv sync
 uv run pytest
 ```
 
-1. Download 2+ years of Poloniex candles (configured by `exchange.candle_interval`, default `HOUR_4`) and live `/markets` rules into `data/candles/` (gitignored):
+1. Download 2+ years of Poloniex candles (configured by `exchange.candle_interval`, default `HOUR_1`, plus `strategy.mtf.regime_interval` `HOUR_4` when `[strategy.mtf].enabled = true`) and live `/markets` rules into `data/candles/` (gitignored):
 
 ```powershell
 uv run python -m backtest.fetch_candles
 ```
 
-1. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md`):
+1. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md` and `reports/strategy_backtest_trades.md`):
 
 ```powershell
 uv run python -m backtest.run_backtest
@@ -143,7 +144,7 @@ uv run python -m backtest.optimize_strategies
 
 To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
 
-To switch the trading timeframe across backtesting, comparison, optimization, and live/shadow execution, update `exchange.candle_interval` (default `"HOUR_4"`) and align `firebase.schedule_cron` (default `"1 * * * *"`) in `config/agent_config.toml`. `candle_interval_seconds`, candle cache filenames, CAGR scaling, cooldown durations, and day-based walk-forward bar counts (`backtest.walk_forward_*_days`) adjust automatically.
+To switch the trading timeframe across backtesting, comparison, optimization, and live/shadow execution, update `exchange.candle_interval` (default `"HOUR_1"`), `[strategy.mtf]` (`enabled = true`, `regime_interval = "HOUR_4"`, `allow_regime_bar_entry = true`), and `firebase.schedule_cron` (default `"1 * * * *"`) in `config/agent_config.toml`. `candle_interval_seconds`, candle cache filenames, CAGR scaling, cooldown durations, and day-based walk-forward bar counts (`backtest.walk_forward_*_days`) adjust automatically.
 
 ## 5. Risk Configuration & Profiles
 
@@ -216,10 +217,16 @@ When promoting to Stage 3 `CANARY`, add a new version to `EXCHANGE_SECRETS` cont
 uv run python scripts/bootstrap_firestore.py --project crypto-trader-bot-drh
 ```
 
-1. **Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
+1. **Option 1: Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
 
 ```powershell
 firebase deploy --only firestore:rules,functions --project crypto-trader-bot-drh
+```
+
+1. **Option 2: Deploy Cloud Run functions (2nd gen, `python313`):**
+
+```powershell
+firebase deploy --only functions --project crypto-trader-bot-drh
 ```
 
 (`firebase.json` runs `uv run python scripts/prepare_deploy.py` automatically during `predeploy` to validate `config/agent_config.toml`, bundle `functions/agent_config.toml`, and export `functions/requirements.txt`.)
@@ -232,7 +239,7 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
   -d '{"url":"https://europe-west4-crypto-trader-bot-drh.cloudfunctions.net/telegram_webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
 ```
 
-1. **Verify live operation:** Send `/status`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `firebase.schedule_cron` (default `1 * * * *` UTC for `HOUR_4`).
+1. **Verify live operation:** Send `/status`, `/health`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `firebase.schedule_cron` (default `1 * * * *` UTC for `HOUR_1` entry evaluation).
 
 ### 6.4 Pre-Stage 3 Read-Only Poloniex Verification
 

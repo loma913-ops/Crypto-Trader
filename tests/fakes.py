@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from firebase_admin import firestore
 
@@ -153,7 +153,7 @@ class FakeTransaction:
 class FakeFirestoreClient:
     """Minimal synchronous in-memory Firestore client supporting batched get_all and transactions."""
 
-    def __init__(self, clock_fn=None) -> None:
+    def __init__(self, clock_fn: Callable[[], datetime] | None = None) -> None:
         self._docs: dict[str, dict[str, Any]] = {}
         self._clock_fn = clock_fn or (lambda: datetime.now(tz=timezone.utc))
         self._seq = 0

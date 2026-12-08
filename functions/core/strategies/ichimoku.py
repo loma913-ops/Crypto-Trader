@@ -106,7 +106,12 @@ class IchimokuStrategy:
         has_open_position: bool,
         cooldown_remaining_bars: int,
     ) -> EntryCandidate | None:
-        if has_open_position or cooldown_remaining_bars > 0:
+        if (
+            has_open_position
+            or cooldown_remaining_bars > 0
+            or bar_index < 0
+            or bar_index >= len(candles)
+        ):
             return None
 
         tenkan_val = prepared.tenkan[bar_index]
@@ -174,6 +179,8 @@ class IchimokuStrategy:
         current_stop_price: Decimal,
         tick_size: Decimal,
     ) -> ExitSignal | RatchetSignal | None:
+        if bar_index < 0 or bar_index >= len(candles):
+            return None
         close = candles[bar_index].close
         tenkan_val = prepared.tenkan[bar_index]
         kijun_val = prepared.kijun[bar_index]
@@ -218,3 +225,42 @@ class IchimokuStrategy:
             tick_size=tick_size,
             common_cfg=self._common,
         )
+
+    def is_regime_bullish(
+        self,
+        *,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: IchimokuPrepared,
+    ) -> bool:
+        if bar_index < 0 or bar_index >= len(candles):
+            return False
+        tenkan_val = prepared.tenkan[bar_index]
+        kijun_val = prepared.kijun[bar_index]
+        cur_a = prepared.current_span_a[bar_index]
+        cur_b = prepared.current_span_b[bar_index]
+        if tenkan_val is None or kijun_val is None or cur_a is None or cur_b is None:
+            return False
+
+        close = candles[bar_index].close
+        kumo_top = max(cur_a, cur_b)
+        if close <= kumo_top or tenkan_val <= kijun_val:
+            return False
+
+        if self._params.require_bullish_future_kumo:
+            fut_a = prepared.future_span_a[bar_index]
+            fut_b = prepared.future_span_b[bar_index]
+            if fut_a is None or fut_b is None or fut_a <= fut_b:
+                return False
+
+        if self._params.require_chikou_above_price:
+            past_idx = bar_index - self._params.displacement
+            if past_idx < 0 or close <= candles[past_idx].close:
+                return False
+
+        return True
+
+    def stop_atr_at(self, prepared: IchimokuPrepared, bar_index: int) -> Decimal | None:
+        if bar_index < 0 or bar_index >= len(prepared.atrs):
+            return None
+        return prepared.atrs[bar_index]

@@ -39,6 +39,21 @@ def floor_to_scale(value: Decimal, scale: int) -> Decimal:
     return value.quantize(quantum, rounding=ROUND_DOWN)
 
 
+def adjust_free_quote_for_entry_fee(
+    *,
+    free_quote_usdt: Decimal,
+    effective_equity_usdt: Decimal,
+    fee_rate: Decimal,
+    risk_cfg: RiskConfig,
+) -> Decimal:
+    """Deduct estimated entry taker fee from deployable quote above the configured reserve."""
+    min_reserve_usdt = effective_equity_usdt * risk_cfg.min_quote_reserve_pct
+    return free_quote_usdt - (
+        max(Decimal("0"), free_quote_usdt - min_reserve_usdt)
+        * (fee_rate / (Decimal("1") + fee_rate))
+    )
+
+
 def calculate_position_size(
     *,
     effective_equity_usdt: Decimal,

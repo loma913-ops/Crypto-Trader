@@ -1,10 +1,10 @@
 # Anti-Overfitting Strategy Optimization Report
 
-- **Generated:** 2026-12-08 01:18 UTC
-- **Timeframe:** `HOUR_1` (3600s)
+- **Generated:** 2026-12-08 02:21 UTC
+- **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), net-liquidation end valuation
-- **Train Window (70%):** `2024-09-19` to `2026-04-09` (13600 bars) | Equal-Weight B&H: `-15.12%` (MaxDD `61.32%`)
-- **Untouched Holdout Window (30%):** `2026-04-09` to `2026-12-08` (5829 bars) | Equal-Weight B&H: `-27.89%` (MaxDD `53.50%`)
+- **Train Window (70%):** `2024-10-20` to `2026-04-18` (13074 bars) | Equal-Weight B&H: `-17.02%` (MaxDD `61.34%`)
+- **Untouched Holdout Window (30%):** `2026-04-18` to `2026-12-08` (5604 bars) | Equal-Weight B&H: `-32.70%` (MaxDD `53.51%`)
 - **Anti-Overfitting Guardrails:** `min_train_trades >= 25`, `max_train_drawdown <= 30.0%`, `neighbor_profitable_ratio >= 50%`, ranked strictly by L1-neighbor `plateau_score` on Train only (Holdout is NEVER used for selection).
 - **Important:** This script is strictly read-only and never modifies `config/agent_config.toml`. Review the unseen Holdout verdicts before manually adopting any parameter block.
 
@@ -12,59 +12,103 @@
 
 | Strategy | Grid Profitable (Train) | Current Config Holdout | Best Plateau Candidate (Selected on Train) | Train Ret / MaxDD / PF | Holdout Ret / MaxDD / PF / ExclTop3 | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| `donchian_ema` | 0/27 (0 robust) | -16.45% (DD 19.6%) | `ema=250, ent=30, ext=15` | -55.34% / 59.6% / 0.63 | -14.94% / 18.7% / 0.72 / $-113.14 | **FAIL (NO_ROBUST_PLATEAU)** |
-| `keltner_breakout` | 0/36 (0 robust) | -25.16% (DD 25.5%) | `t_ema=150, c_ema=20, up=2.5, ex=0.5` | -28.62% / 38.8% / 0.74 | -17.82% / 19.4% / 0.55 / $-116.52 | **FAIL (NO_ROBUST_PLATEAU)** |
-| `supertrend_rsi` | 0/72 (0 robust) | -16.55% (DD 19.6%) | `t_ema=150, st=20x4.0, rsi=45-75` | -29.93% / 41.3% / 0.73 | -15.43% / 16.8% / 0.60 / $-110.57 | **FAIL (NO_ROBUST_PLATEAU)** |
-| `dual_ema_adx` | 0/54 (0 robust) | -20.54% (DD 22.4%) | `t_ema=200, ema=20/55, adx>=20` | -42.18% / 49.9% / 0.68 | -20.50% / 23.2% / 0.59 / $-140.90 | **FAIL (NO_ROBUST_PLATEAU)** |
-| `ichimoku` | 0/24 (0 robust) | -42.33% (DD 42.9%) | `crypto_15_45_90_30, fk=1, ch=1, ex=kumo_break` | -61.46% / 66.8% / 0.66 | -40.90% / 42.4% / 0.45 / $-213.79 | **FAIL (NO_ROBUST_PLATEAU)** |
+| `donchian_ema` | 20/27 (20 robust) | -13.90% (DD 18.6%) | `ema=250, ent=30, ext=10` | +10.19% / 22.3% / 1.08 | -15.60% / 19.8% / 0.64 / $-122.58 | **CAUTION (DEFENSIVE_ONLY)** |
+| `keltner_breakout` | 17/36 (16 robust) | -13.90% (DD 19.8%) | `t_ema=200, c_ema=20, up=2.5, ex=1.0` | +11.95% / 25.0% / 1.15 | -5.39% / 15.0% / 0.80 / $-82.04 | **CAUTION (DEFENSIVE_ONLY)** |
+| `supertrend_rsi` | 70/72 (70 robust) | -2.26% (DD 13.6%) | `t_ema=200, st=10x3.5, rsi=45-80` | +18.00% / 17.0% / 1.32 | -6.40% / 13.7% / 0.77 / $-82.62 | **CAUTION (DEFENSIVE_ONLY)** |
+| `dual_ema_adx` | 32/54 (32 robust) | -12.13% (DD 15.5%) | `t_ema=150, ema=20/45, adx>=25` | +12.88% / 13.6% / 1.27 | -9.00% / 14.4% / 0.60 / $-67.66 | **CAUTION (DEFENSIVE_ONLY)** |
+| `ichimoku` | 0/24 (0 robust) | -13.88% (DD 17.4%) | `crypto_20_60_120_30, fk=1, ch=1, ex=kumo_break` | -6.86% / 25.7% / 0.87 | -1.63% / 11.6% / 0.92 / $-57.73 | **FAIL (NO_ROBUST_PLATEAU)** |
 
 ## 2. Per-Strategy Top Plateau Candidates vs. Current Config
 
-### `donchian_ema` (Grid: 27 variants, 0 profitable on Train, 0 passed all guardrails)
+### `donchian_ema` (Grid: 27 variants, 20 profitable on Train, 20 passed all guardrails)
 
 | Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | -59.98% (62.4%, PF 0.60, 574t) | -16.45% (19.6%, PF 0.72, 203t, $-121.71) | BASELINE |
-| `ema=250, ent=30, ext=15` | -1.08 | 0% (5) | -55.34% (59.6%, PF 0.63, 514t) | -14.94% (18.7%, PF 0.72, 182t, $-113.14) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `ema=250, ent=20, ext=15` | -1.09 | 0% (4) | -60.27% (63.3%, PF 0.62, 591t) | -13.75% (18.6%, PF 0.77, 202t, $-107.33) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `ema=250, ent=40, ext=15` | -1.09 | 0% (4) | -55.39% (59.0%, PF 0.61, 474t) | -22.80% (24.0%, PF 0.59, 176t, $-142.60) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
+| *Current Config* | N/A | N/A | +7.54% (23.3%, PF 1.05, 193t) | -13.90% (18.6%, PF 0.67, 89t, $-116.10) | BASELINE |
+| `ema=250, ent=30, ext=10` | 0.31 | 100% (6) | +10.19% (22.3%, PF 1.08, 180t) | -15.60% (19.8%, PF 0.64, 89t, $-122.58) | CAUTION (DEFENSIVE_ONLY) |
+| `ema=250, ent=30, ext=15` | 0.27 | 100% (5) | +10.54% (23.8%, PF 1.09, 164t) | -12.94% (17.8%, PF 0.68, 79t, $-108.95) | CAUTION (DEFENSIVE_ONLY) |
+| `ema=250, ent=40, ext=10` | 0.25 | 100% (5) | +7.21% (19.4%, PF 1.07, 170t) | -16.44% (21.7%, PF 0.61, 86t, $-126.81) | CAUTION (DEFENSIVE_ONLY) |
 
-### `keltner_breakout` (Grid: 36 variants, 0 profitable on Train, 0 passed all guardrails)
-
-| Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
-| --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | -46.96% (53.2%, PF 0.67, 488t) | -25.16% (25.5%, PF 0.56, 174t, $-150.77) | BASELINE |
-| `t_ema=150, c_ema=20, up=2.5, ex=0.5` | -0.87 | 0% (6) | -28.62% (38.8%, PF 0.74, 345t) | -17.82% (19.4%, PF 0.55, 116t, $-116.52) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `t_ema=150, c_ema=20, up=2.5, ex=1.0` | -0.88 | 0% (5) | -34.10% (43.3%, PF 0.70, 330t) | -21.03% (22.0%, PF 0.49, 114t, $-131.55) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `t_ema=200, c_ema=20, up=2.5, ex=0.5` | -0.89 | 0% (6) | -30.66% (40.6%, PF 0.72, 339t) | -17.43% (19.0%, PF 0.56, 114t, $-114.91) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-
-### `supertrend_rsi` (Grid: 72 variants, 0 profitable on Train, 0 passed all guardrails)
+### `keltner_breakout` (Grid: 36 variants, 17 profitable on Train, 16 passed all guardrails)
 
 | Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | -50.61% (52.9%, PF 0.55, 353t) | -16.55% (19.6%, PF 0.64, 143t, $-116.76) | BASELINE |
-| `t_ema=150, st=20x4.0, rsi=45-75` | -0.84 | 0% (6) | -29.93% (41.3%, PF 0.73, 278t) | -15.43% (16.8%, PF 0.60, 108t, $-110.57) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `t_ema=150, st=20x4.0, rsi=50-75` | -0.84 | 0% (6) | -29.93% (41.3%, PF 0.73, 278t) | -15.43% (16.8%, PF 0.60, 108t, $-110.57) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `t_ema=150, st=14x4.0, rsi=45-75` | -0.86 | 0% (7) | -36.69% (46.2%, PF 0.67, 286t) | -13.66% (18.6%, PF 0.63, 108t, $-103.49) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
+| *Current Config* | N/A | N/A | +0.36% (22.5%, PF 0.99, 195t) | -13.90% (19.8%, PF 0.64, 83t, $-117.47) | BASELINE |
+| `t_ema=200, c_ema=20, up=2.5, ex=1.0` | 0.31 | 100% (5) | +11.95% (25.0%, PF 1.15, 136t) | -5.39% (15.0%, PF 0.80, 53t, $-82.04) | CAUTION (DEFENSIVE_ONLY) |
+| `t_ema=200, c_ema=20, up=2.5, ex=0.5` | 0.24 | 100% (6) | +10.59% (21.4%, PF 1.14, 148t) | -9.61% (17.8%, PF 0.67, 60t, $-88.65) | CAUTION (DEFENSIVE_ONLY) |
+| `t_ema=200, c_ema=20, up=2.0, ex=1.0` | 0.22 | 100% (6) | +7.08% (22.5%, PF 1.06, 169t) | -11.29% (17.9%, PF 0.69, 71t, $-103.99) | CAUTION (DEFENSIVE_ONLY) |
 
-### `dual_ema_adx` (Grid: 54 variants, 0 profitable on Train, 0 passed all guardrails)
+### `supertrend_rsi` (Grid: 72 variants, 70 profitable on Train, 70 passed all guardrails)
 
 | Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | -49.90% (54.6%, PF 0.56, 350t) | -20.54% (22.4%, PF 0.60, 141t, $-137.31) | BASELINE |
-| `t_ema=200, ema=20/55, adx>=20` | -0.95 | 0% (7) | -42.18% (49.9%, PF 0.68, 389t) | -20.50% (23.2%, PF 0.59, 140t, $-140.90) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `t_ema=200, ema=15/55, adx>=20` | -0.96 | 0% (6) | -43.13% (51.3%, PF 0.68, 397t) | -22.55% (24.8%, PF 0.55, 148t, $-147.66) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `t_ema=200, ema=25/55, adx>=20` | -0.96 | 0% (6) | -41.77% (49.5%, PF 0.68, 385t) | -20.90% (22.4%, PF 0.59, 142t, $-141.50) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
+| *Current Config* | N/A | N/A | +14.96% (17.2%, PF 1.23, 111t) | -2.26% (13.6%, PF 0.92, 53t, $-73.13) | BASELINE |
+| `t_ema=200, st=10x3.5, rsi=45-80` | 0.80 | 100% (7) | +18.00% (17.0%, PF 1.32, 104t) | -6.40% (13.7%, PF 0.77, 52t, $-82.62) | CAUTION (DEFENSIVE_ONLY) |
+| `t_ema=200, st=10x3.5, rsi=50-80` | 0.80 | 100% (7) | +18.00% (17.0%, PF 1.32, 104t) | -6.40% (13.7%, PF 0.77, 52t, $-82.62) | CAUTION (DEFENSIVE_ONLY) |
+| `t_ema=200, st=20x3.5, rsi=45-80` | 0.79 | 100% (7) | +17.80% (17.1%, PF 1.32, 105t) | +1.54% (12.4%, PF 1.07, 46t, $-46.47) | PASS |
+
+### `dual_ema_adx` (Grid: 54 variants, 32 profitable on Train, 32 passed all guardrails)
+
+| Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| *Current Config* | N/A | N/A | +9.60% (17.3%, PF 1.19, 87t) | -12.13% (15.5%, PF 0.49, 41t, $-79.82) | BASELINE |
+| `t_ema=150, ema=20/45, adx>=25` | 0.60 | 86% (7) | +12.88% (13.6%, PF 1.27, 92t) | -9.00% (14.4%, PF 0.60, 40t, $-67.66) | CAUTION (DEFENSIVE_ONLY) |
+| `t_ema=150, ema=15/55, adx>=25` | 0.59 | 86% (7) | +13.31% (13.5%, PF 1.27, 92t) | -9.00% (14.3%, PF 0.60, 40t, $-67.66) | CAUTION (DEFENSIVE_ONLY) |
+| `t_ema=200, ema=20/45, adx>=25` | 0.57 | 86% (7) | +11.50% (15.3%, PF 1.24, 88t) | -10.22% (15.5%, PF 0.56, 40t, $-72.15) | CAUTION (DEFENSIVE_ONLY) |
 
 ### `ichimoku` (Grid: 24 variants, 0 profitable on Train, 0 passed all guardrails)
 
 | Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | -74.80% (76.6%, PF 0.55, 820t) | -42.33% (42.9%, PF 0.42, 302t, $-216.83) | BASELINE |
-| `crypto_15_45_90_30, fk=1, ch=1, ex=kumo_break` | -1.09 | 0% (6) | -61.46% (66.8%, PF 0.66, 657t) | -40.90% (42.4%, PF 0.45, 256t, $-213.79) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `crypto_20_60_120_30, fk=1, ch=1, ex=kumo_break` | -1.10 | 0% (5) | -63.24% (67.4%, PF 0.64, 604t) | -35.88% (37.3%, PF 0.48, 215t, $-193.68) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
-| `crypto_15_45_90_30, fk=1, ch=0, ex=kumo_break` | -1.11 | 0% (6) | -65.96% (70.6%, PF 0.65, 698t) | -41.57% (43.2%, PF 0.47, 274t, $-215.61) | FAIL (NO_ROBUST_PLATEAU) (dd>30.0%, nbr_prof<50%, train_return<=0) |
+| *Current Config* | N/A | N/A | -10.53% (27.3%, PF 0.82, 205t) | -13.88% (17.4%, PF 0.59, 110t, $-106.23) | BASELINE |
+| `crypto_20_60_120_30, fk=1, ch=1, ex=kumo_break` | -0.37 | 0% (5) | -6.86% (25.7%, PF 0.87, 151t) | -1.63% (11.6%, PF 0.92, 53t, $-57.73) | FAIL (NO_ROBUST_PLATEAU) (nbr_prof<50%, train_return<=0) |
+| `crypto_20_60_120_30, fk=1, ch=0, ex=kumo_break` | -0.42 | 0% (5) | -4.12% (25.0%, PF 0.89, 160t) | -1.05% (11.3%, PF 0.95, 56t, $-55.59) | FAIL (NO_ROBUST_PLATEAU) (nbr_prof<50%, train_return<=0) |
+| `crypto_20_60_120_30, fk=0, ch=1, ex=kumo_break` | -0.48 | 0% (5) | -11.34% (28.1%, PF 0.83, 171t) | -4.54% (13.6%, PF 0.83, 62t, $-73.95) | FAIL (NO_ROBUST_PLATEAU) (nbr_prof<50%, train_return<=0) |
 
 ## 3. Candidate TOML Blocks for Human Review (PASS / CAUTION Only)
 
-No strategy produced a parameter plateau that passed both Train guardrails and Holdout checks. Keep conservative literature defaults rather than tuning further.
+### `donchian_ema` (CAUTION (DEFENSIVE_ONLY))
+
+```toml
+[strategy.donchian_ema]
+ema_period = 250
+donchian_entry_lookback = 30
+donchian_exit_lookback = 10
+```
+
+### `keltner_breakout` (CAUTION (DEFENSIVE_ONLY))
+
+```toml
+[strategy.keltner_breakout]
+trend_ema_period = 200
+channel_ema_period = 20
+channel_atr_period = 14
+upper_atr_multiplier = "2.5"
+exit_atr_multiplier = "1.0"
+```
+
+### `supertrend_rsi` (CAUTION (DEFENSIVE_ONLY))
+
+```toml
+[strategy.supertrend_rsi]
+trend_ema_period = 200
+st_atr_period = 10
+st_multiplier = "3.5"
+rsi_period = 14
+rsi_min = "45"
+rsi_max = "80"
+require_fresh_flip = true
+```
+
+### `dual_ema_adx` (CAUTION (DEFENSIVE_ONLY))
+
+```toml
+[strategy.dual_ema_adx]
+trend_ema_period = 150
+fast_ema_period = 20
+slow_ema_period = 45
+adx_period = 14
+adx_threshold = "25"
+require_fresh_signal = true
+```
+

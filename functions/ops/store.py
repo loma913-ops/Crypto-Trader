@@ -5,11 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, TypeVar
 
 from firebase_admin import firestore
 
 from ops.clock import midnight_utc, utc_now
+
+
+_T = TypeVar("_T")
 
 
 VALID_MODES = frozenset({"SHADOW", "CANARY", "LIVE"})
@@ -187,6 +190,20 @@ class CycleRecordDoc:
 
 
 @dataclass(frozen=True)
+class LatestCycleInfo:
+    """Compact summary of the most recent trading cycle record."""
+
+    cycle_id: str
+    strategy_name: str
+    created_at: datetime | None
+    candle_close_at: datetime | None
+    errors_count: int
+    signals_count: int
+    actions_count: int
+    duration_ms: int
+
+
+@dataclass(frozen=True)
 class LlmDecisionDoc:
     """Explainability and counterfactual replay record stored in llm_decisions/{decision_id}."""
 
@@ -279,7 +296,7 @@ class FirestoreStore:
         self._now_fn = now_fn
         self._server_timestamp = server_timestamp
 
-    def _run_tx(self, callback: Callable[[Any], Any]) -> Any:
+    def _run_tx(self, callback: Callable[[Any], _T]) -> _T:
         tx = self._db.transaction()
         runner = firestore.transactional(callback)
         return runner(tx)
@@ -304,14 +321,14 @@ class FirestoreStore:
         mode = _to_str(data.get("mode"), "config/runtime.mode").upper()
         if mode not in VALID_MODES:
             raise StoreError(f"Invalid config/runtime.mode: {mode!r}")
-        halt_type = _to_str(data.get("halt_type", "NONE"), "config/runtime.halt_type").upper()
+        halt_type = _to_str(data.get("halt_type"), "config/runtime.halt_type").upper()
         if halt_type not in VALID_HALT_TYPES:
             raise StoreError(f"Invalid config/runtime.halt_type: {halt_type!r}")
         return RuntimeConfigDoc(
             mode=mode,
             paused=_to_bool(data.get("paused"), "config/runtime.paused"),
             halted=_to_bool(data.get("halted"), "config/runtime.halted"),
-            halt_reason=_to_str(data.get("halt_reason", ""), "config/runtime.halt_reason"),
+            halt_reason=_to_str(data.get("halt_reason"), "config/runtime.halt_reason"),
             halt_type=halt_type,
             max_capital_override_usdt=_opt_decimal(
                 data.get("max_capital_override_usdt"),
@@ -324,7 +341,7 @@ class FirestoreStore:
     @staticmethod
     def _parse_portfolio(data: dict[str, Any]) -> PortfolioStateDoc:
         action = _to_str(
-            data.get("pending_confirm_action", "NONE"),
+            data.get("pending_confirm_action"),
             "state/portfolio.pending_confirm_action",
         ).upper()
         if action not in VALID_CONFIRM_ACTIONS:
@@ -347,14 +364,14 @@ class FirestoreStore:
             ),
             pending_confirm_action=action,
             pending_confirm_nonce=_to_str(
-                data.get("pending_confirm_nonce", ""), "state/portfolio.pending_confirm_nonce"
+                data.get("pending_confirm_nonce"), "state/portfolio.pending_confirm_nonce"
             ),
             pending_confirm_started_at=_opt_utc_dt(
                 data.get("pending_confirm_started_at"),
                 "state/portfolio.pending_confirm_started_at",
             ),
             pending_confirm_duration_seconds=_to_int(
-                data.get("pending_confirm_duration_seconds", 0),
+                data.get("pending_confirm_duration_seconds"),
                 "state/portfolio.pending_confirm_duration_seconds",
             ),
             pending_confirm_expires_at=_opt_utc_dt(
@@ -391,23 +408,23 @@ class FirestoreStore:
         return PositionDoc(
             symbol=symbol,
             status=status,
-            strategy_name=_to_str(data.get("strategy_name", ""), f"positions/{symbol}.strategy_name"),
-            qty=_req_decimal(data.get("qty", "0"), f"positions/{symbol}.qty"),
-            entry_price=_req_decimal(data.get("entry_price", "0"), f"positions/{symbol}.entry_price"),
+            strategy_name=_to_str(data.get("strategy_name"), f"positions/{symbol}.strategy_name"),
+            qty=_req_decimal(data.get("qty"), f"positions/{symbol}.qty"),
+            entry_price=_req_decimal(data.get("entry_price"), f"positions/{symbol}.entry_price"),
             entry_fee_usdt=_req_decimal(
-                data.get("entry_fee_usdt", "0"), f"positions/{symbol}.entry_fee_usdt"
+                data.get("entry_fee_usdt"), f"positions/{symbol}.entry_fee_usdt"
             ),
             entry_at=_opt_utc_dt(data.get("entry_at"), f"positions/{symbol}.entry_at"),
-            smart_order_id=_to_str(data.get("smart_order_id", ""), f"positions/{symbol}.smart_order_id"),
-            stop_price=_req_decimal(data.get("stop_price", "0"), f"positions/{symbol}.stop_price"),
+            smart_order_id=_to_str(data.get("smart_order_id"), f"positions/{symbol}.smart_order_id"),
+            stop_price=_req_decimal(data.get("stop_price"), f"positions/{symbol}.stop_price"),
             initial_stop_price=_req_decimal(
-                data.get("initial_stop_price", "0"), f"positions/{symbol}.initial_stop_price"
+                data.get("initial_stop_price"), f"positions/{symbol}.initial_stop_price"
             ),
             cooldown_until_candle_at=_opt_utc_dt(
                 data.get("cooldown_until_candle_at"),
                 f"positions/{symbol}.cooldown_until_candle_at",
             ),
-            revision=_to_int(data.get("revision", 0), f"positions/{symbol}.revision"),
+            revision=_to_int(data.get("revision"), f"positions/{symbol}.revision"),
             updated_at=_opt_utc_dt(data.get("updatedAt"), f"positions/{symbol}.updatedAt"),
         )
 
@@ -528,8 +545,8 @@ class FirestoreStore:
             current_rev = 0
             if snap.exists:
                 data = snap.to_dict() or {}
-                current_rev = _to_int(data.get("revision", 0), "state/lock.revision")
-                existing_holder = _to_str(data.get("holder_id", ""), "state/lock.holder_id")
+                current_rev = _to_int(data.get("revision"), "state/lock.revision")
+                existing_holder = _to_str(data.get("holder_id"), "state/lock.holder_id")
                 expires_at = _opt_utc_dt(data.get("expiresAt"), "state/lock.expiresAt")
                 if existing_holder and expires_at is not None and expires_at > now:
                     raise LockAcquisitionError(
@@ -568,8 +585,8 @@ class FirestoreStore:
             if not snap.exists:
                 return
             data = snap.to_dict() or {}
-            current_rev = _to_int(data.get("revision", 0), "state/lock.revision")
-            current_holder = _to_str(data.get("holder_id", ""), "state/lock.holder_id")
+            current_rev = _to_int(data.get("revision"), "state/lock.revision")
+            current_holder = _to_str(data.get("holder_id"), "state/lock.holder_id")
             if current_holder != holder_id or current_rev != expected_revision:
                 return
             tx.update(
@@ -945,27 +962,37 @@ class FirestoreStore:
         approve_count = 0
         for snap in query.stream():
             data = snap.to_dict() or {}
-            decision = str(data.get("decision", "")).upper()
+            decision = _to_str(data.get("decision"), "llm_decisions.decision").upper()
             if decision == "VETO":
                 veto_count += 1
             elif decision == "APPROVE":
                 approve_count += 1
+            raw_headlines = data.get("headlines")
+            if raw_headlines is None:
+                raw_headlines = []
+            elif not isinstance(raw_headlines, list):
+                raise StoreError("llm_decisions.headlines must be a list")
+            raw_flags = data.get("risk_flags")
+            if raw_flags is None:
+                raw_flags = []
+            elif not isinstance(raw_flags, list):
+                raise StoreError("llm_decisions.risk_flags must be a list")
             docs.append(
                 LlmDecisionDoc(
                     decision_id=snap.id,
-                    strategy_name=str(data.get("strategy_name", "")),
-                    symbol=str(data.get("symbol", "")),
-                    model_id=str(data.get("model_id", "")),
-                    prompt_hash=str(data.get("prompt_hash", "")),
-                    feed_status=str(data.get("feed_status", "")),
-                    setup_json=str(data.get("setup_json", "")),
-                    headlines=list(data.get("headlines") or []),
+                    strategy_name=_to_str(data.get("strategy_name"), "llm_decisions.strategy_name"),
+                    symbol=_to_str(data.get("symbol"), "llm_decisions.symbol"),
+                    model_id=_to_str(data.get("model_id"), "llm_decisions.model_id"),
+                    prompt_hash=_to_str(data.get("prompt_hash"), "llm_decisions.prompt_hash"),
+                    feed_status=_to_str(data.get("feed_status"), "llm_decisions.feed_status"),
+                    setup_json=_to_str(data.get("setup_json"), "llm_decisions.setup_json"),
+                    headlines=list(raw_headlines),
                     decision=decision,
-                    risk_flags=list(data.get("risk_flags") or []),
-                    rationale=str(data.get("rationale", "")),
-                    tokens_in=int(data.get("tokens_in", 0)),
-                    tokens_out=int(data.get("tokens_out", 0)),
-                    latency_ms=int(data.get("latency_ms", 0)),
+                    risk_flags=list(raw_flags),
+                    rationale=_to_str(data.get("rationale"), "llm_decisions.rationale"),
+                    tokens_in=_to_int(data.get("tokens_in"), "llm_decisions.tokens_in"),
+                    tokens_out=_to_int(data.get("tokens_out"), "llm_decisions.tokens_out"),
+                    latency_ms=_to_int(data.get("latency_ms"), "llm_decisions.latency_ms"),
                     created_at=_opt_utc_dt(data.get("createdAt"), "llm_decisions.createdAt"),
                 )
             )
@@ -975,6 +1002,27 @@ class FirestoreStore:
             approve_count=approve_count,
             recent=tuple(docs[:recent_limit]),
         )
+
+    def load_latest_cycle(self) -> LatestCycleInfo | None:
+        """Read the single most recent cycle audit record from cycles/ (1 read, 0 writes)."""
+        query = (
+            self._db.collection("cycles")
+            .order_by("createdAt", direction=firestore.Query.DESCENDING)
+            .limit(1)
+        )
+        for snap in query.stream():
+            data = snap.to_dict() or {}
+            return LatestCycleInfo(
+                cycle_id=snap.id,
+                strategy_name=_to_str(data.get("strategy_name"), "cycles.strategy_name"),
+                created_at=_opt_utc_dt(data.get("createdAt"), "cycles.createdAt"),
+                candle_close_at=_opt_utc_dt(data.get("candle_close_at"), "cycles.candle_close_at"),
+                errors_count=len(data.get("errors") or []),
+                signals_count=len(data.get("signals") or []),
+                actions_count=len(data.get("actions") or []),
+                duration_ms=_to_int(data.get("duration_ms"), "cycles.duration_ms"),
+            )
+        return None
 
     def load_paper_account(self) -> PaperAccountDoc:
         """Read paper_state/account and fail closed if missing."""
@@ -987,12 +1035,12 @@ class FirestoreStore:
 
     def mutate_paper_account(
         self,
-        mutator: Callable[[PaperAccountDoc], tuple[dict[str, Decimal], dict[str, PaperStopOrderRecord], Any]],
-    ) -> tuple[PaperAccountDoc, Any]:
+        mutator: Callable[[PaperAccountDoc], tuple[dict[str, Decimal], dict[str, PaperStopOrderRecord], _T]],
+    ) -> tuple[PaperAccountDoc, _T]:
         """Transactionally read, transform, and save paper_state/account with revision check."""
         ref = self._paper_ref()
 
-        def _tx_body(tx: Any) -> tuple[PaperAccountDoc, Any]:
+        def _tx_body(tx: Any) -> tuple[PaperAccountDoc, _T]:
             snap = ref.get(transaction=tx)
             if not snap.exists:
                 raise MissingStateError(

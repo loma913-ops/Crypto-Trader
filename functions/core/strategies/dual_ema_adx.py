@@ -81,7 +81,12 @@ class DualEmaAdxStrategy:
         has_open_position: bool,
         cooldown_remaining_bars: int,
     ) -> EntryCandidate | None:
-        if has_open_position or cooldown_remaining_bars > 0 or bar_index < 1:
+        if (
+            has_open_position
+            or cooldown_remaining_bars > 0
+            or bar_index < 1
+            or bar_index >= len(candles)
+        ):
             return None
 
         trend_ema = prepared.trend_emas[bar_index]
@@ -155,6 +160,8 @@ class DualEmaAdxStrategy:
         current_stop_price: Decimal,
         tick_size: Decimal,
     ) -> ExitSignal | RatchetSignal | None:
+        if bar_index < 0 or bar_index >= len(candles):
+            return None
         close = candles[bar_index].close
         fast_ema = prepared.fast_emas[bar_index]
         slow_ema = prepared.slow_emas[bar_index]
@@ -174,3 +181,39 @@ class DualEmaAdxStrategy:
             tick_size=tick_size,
             common_cfg=self._common,
         )
+
+    def is_regime_bullish(
+        self,
+        *,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: DualEmaAdxPrepared,
+    ) -> bool:
+        if bar_index < 0 or bar_index >= len(candles):
+            return False
+        trend_ema = prepared.trend_emas[bar_index]
+        fast_ema = prepared.fast_emas[bar_index]
+        slow_ema = prepared.slow_emas[bar_index]
+        adx_val = prepared.adx[bar_index]
+        p_di = prepared.plus_di[bar_index]
+        m_di = prepared.minus_di[bar_index]
+        if (
+            trend_ema is None
+            or fast_ema is None
+            or slow_ema is None
+            or adx_val is None
+            or p_di is None
+            or m_di is None
+        ):
+            return False
+        return (
+            candles[bar_index].close > trend_ema
+            and fast_ema > slow_ema
+            and adx_val >= self._params.adx_threshold
+            and p_di > m_di
+        )
+
+    def stop_atr_at(self, prepared: DualEmaAdxPrepared, bar_index: int) -> Decimal | None:
+        if bar_index < 0 or bar_index >= len(prepared.stop_atrs):
+            return None
+        return prepared.stop_atrs[bar_index]

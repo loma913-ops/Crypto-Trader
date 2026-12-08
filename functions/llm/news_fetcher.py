@@ -181,6 +181,37 @@ class NewsFetcher:
             raise RuntimeError(f"HTTP {resp.status_code} on {url}")
         return resp.text
 
+    def _fetch_and_parse_all_feeds(
+        self,
+    ) -> tuple[list[str], dict[str, str], list[tuple[str, list[tuple[str, str, datetime]]]]]:
+        successful: list[str] = []
+        failed: dict[str, str] = {}
+        parsed_by_feed: list[tuple[str, list[tuple[str, str, datetime]]]] = []
+
+        for feed in self._config.feeds:
+            try:
+                xml_text = self._fetch_single_feed(feed.url)
+                parsed = parse_feed_items(
+                    xml_text,
+                    max_headline_chars=self._config.max_headline_chars,
+                )
+                successful.append(feed.name)
+                parsed_by_feed.append((feed.name, parsed))
+            except Exception as exc:
+                failed[feed.name] = str(exc)[:200]
+        return successful, failed, parsed_by_feed
+
+    def check_feeds(self) -> NewsFetchResult:
+        """Probe reachability and XML validity of all configured RSS/Atom feeds."""
+        successful, failed, _ = self._fetch_and_parse_all_feeds()
+        all_failed = len(successful) < self._config.min_successful_feeds
+        return NewsFetchResult(
+            headlines=(),
+            successful_feeds=tuple(successful),
+            failed_feeds=failed,
+            all_feeds_failed=all_failed,
+        )
+
     def fetch_for_asset(self, base_asset: str) -> NewsFetchResult:
         """Fetch recent headlines across all feeds filtered for base_asset and global keywords."""
         now = self._now_fn()
@@ -193,22 +224,10 @@ class NewsFetcher:
         all_keywords = list(dict.fromkeys([*asset_kws, *self._config.global_keywords]))
         patterns = _compile_keyword_patterns(all_keywords)
 
-        successful: list[str] = []
-        failed: dict[str, str] = {}
+        successful, failed, parsed_by_feed = self._fetch_and_parse_all_feeds()
         matched_items: list[NewsHeadline] = []
 
-        for feed in self._config.feeds:
-            try:
-                xml_text = self._fetch_single_feed(feed.url)
-                parsed = parse_feed_items(
-                    xml_text,
-                    max_headline_chars=self._config.max_headline_chars,
-                )
-                successful.append(feed.name)
-            except Exception as exc:
-                failed[feed.name] = str(exc)[:200]
-                continue
-
+        for feed_name, parsed in parsed_by_feed:
             for title, summary, published_at in parsed:
                 if published_at < cutoff:
                     continue
@@ -218,7 +237,7 @@ class NewsFetcher:
                     continue
                 matched_items.append(
                     NewsHeadline(
-                        source=feed.name,
+                        source=feed_name,
                         title=title,
                         published_at=published_at,
                         matched_keywords=hits,

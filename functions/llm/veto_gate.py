@@ -19,6 +19,9 @@ from llm.news_fetcher import NewsFetchResult
 from ops.rate_limit import TokenBucketRateLimiter, compute_backoff_delay
 
 
+_MAX_DIAGNOSTIC_RAW_CHARS = 80
+
+
 _SYSTEM_INSTRUCTION = """You are a conservative risk-veto gate for an automated spot-only crypto trading system on Poloniex.
 Your ONLY job is to return a binary APPROVE or VETO decision for a deterministic technical breakout entry candidate.
 
@@ -55,6 +58,16 @@ class VetoOutcome:
     @property
     def approved(self) -> bool:
         return self.decision == "APPROVE"
+
+
+@dataclass(frozen=True)
+class LlmHealthCheckResult:
+    """Outcome of a lightweight live Gemini API connectivity and structured-JSON probe."""
+
+    ok: bool
+    model_id: str
+    latency_ms: int
+    error: str = ""
 
 
 def build_setup_snapshot(
@@ -140,6 +153,50 @@ def _response_json_schema(allowed_flags: tuple[str, ...]) -> dict[str, Any]:
     }
 
 
+def _build_thinking_config(thinking_level: str) -> types.ThinkingConfig | None:
+    norm = thinking_level.strip().upper()
+    if norm == "NONE":
+        return None
+    if not hasattr(types.ThinkingLevel, norm):
+        raise ValueError(f"Unsupported Gemini thinking_level: {thinking_level!r}")
+    return types.ThinkingConfig(thinking_level=getattr(types.ThinkingLevel, norm))
+
+
+def _extract_json_dict(response: Any) -> dict[str, Any]:
+    """Extract and parse a JSON object from a Gemini response with diagnostic context."""
+    parsed_attr = getattr(response, "parsed", None)
+    if isinstance(parsed_attr, dict):
+        return parsed_attr
+
+    candidates = getattr(response, "candidates", None)
+    finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+
+    raw_text = getattr(response, "text", None)
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        raise ValueError(f"Empty response text (finish={finish_reason})")
+
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        first_nl = cleaned.find("\n")
+        cleaned = cleaned[first_nl + 1 :] if first_nl != -1 else cleaned[3:]
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3]
+        cleaned = cleaned.strip()
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"JSON parse error ({exc}; finish={finish_reason}; raw={raw_text[:_MAX_DIAGNOSTIC_RAW_CHARS]!r})"
+        ) from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError(
+            f"Response is not a JSON object (finish={finish_reason}; raw={raw_text[:_MAX_DIAGNOSTIC_RAW_CHARS]!r})"
+        )
+    return parsed
+
+
 class LlmVetoGate:
     """Rate-limited, fail-closed Gemini entry veto gate."""
 
@@ -153,6 +210,8 @@ class LlmVetoGate:
         sleeper: Callable[[float], None] = time.sleep,
         perf_counter: Callable[[], float] = time.perf_counter,
     ) -> None:
+        if genai_client is None and not api_key.strip():
+            raise ValueError("Gemini api_key must be non-empty.")
         self._config = config
         self._client = genai_client or genai.Client(
             api_key=api_key,
@@ -172,6 +231,54 @@ class LlmVetoGate:
         if len(clean) > self._config.max_rationale_chars:
             return clean[: max(1, self._config.max_rationale_chars - 3)].rstrip() + "..."
         return clean
+
+    def health_check(self) -> LlmHealthCheckResult:
+        """Run a minimal live structured-JSON ping against the configured Gemini model."""
+        gen_config = types.GenerateContentConfig(
+            temperature=self._config.temperature,
+            thinking_config=_build_thinking_config(self._config.thinking_level),
+            max_output_tokens=self._config.health_max_output_tokens,
+            response_mime_type="application/json",
+            response_schema={
+                "type": "OBJECT",
+                "properties": {"status": {"type": "STRING", "enum": ["OK"]}},
+                "required": ["status"],
+            },
+        )
+        start = self._perf_counter()
+        self._rate_limiter.acquire()
+        try:
+            response = self._client.models.generate_content(
+                model=self._config.model_id,
+                contents="System health check. Respond with JSON status OK.",
+                config=gen_config,
+            )
+        except Exception as exc:
+            latency_ms = max(0, int((self._perf_counter() - start) * 1000))
+            return LlmHealthCheckResult(
+                ok=False,
+                model_id=self._config.model_id,
+                latency_ms=latency_ms,
+                error=self._truncate_rationale(f"API error: {exc}"),
+            )
+
+        latency_ms = max(0, int((self._perf_counter() - start) * 1000))
+        try:
+            parsed = _extract_json_dict(response)
+            if str(parsed.get("status", "")).strip().upper() != "OK":
+                raise ValueError(f"Unexpected health-check payload: {parsed!r}")
+            return LlmHealthCheckResult(
+                ok=True,
+                model_id=self._config.model_id,
+                latency_ms=latency_ms,
+            )
+        except Exception as exc:
+            return LlmHealthCheckResult(
+                ok=False,
+                model_id=self._config.model_id,
+                latency_ms=latency_ms,
+                error=self._truncate_rationale(str(exc)),
+            )
 
     def evaluate(
         self,
@@ -222,6 +329,7 @@ class LlmVetoGate:
         gen_config = types.GenerateContentConfig(
             system_instruction=_SYSTEM_INSTRUCTION,
             temperature=self._config.temperature,
+            thinking_config=_build_thinking_config(self._config.thinking_level),
             max_output_tokens=self._config.max_output_tokens,
             response_mime_type="application/json",
             response_schema=_response_json_schema(self._config.allowed_risk_flags),
@@ -280,12 +388,7 @@ class LlmVetoGate:
         tokens_out = int(getattr(usage, "candidates_token_count", 0) or 0)
 
         try:
-            raw_text = getattr(response, "text", None)
-            if not isinstance(raw_text, str) or not raw_text.strip():
-                raise ValueError("Empty LLM response text")
-            parsed = json.loads(raw_text)
-            if not isinstance(parsed, dict):
-                raise ValueError("LLM response is not a JSON object")
+            parsed = _extract_json_dict(response)
 
             decision = str(parsed.get("decision", "")).strip().upper()
             if decision not in {"APPROVE", "VETO"}:

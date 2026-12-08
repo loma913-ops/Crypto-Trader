@@ -11,7 +11,7 @@ from firebase_functions import https_fn, options, scheduler_fn
 from adapters.base import ExchangeAdapter
 from adapters.paper import PaperAdapter
 from adapters.poloniex import PoloniexSpotAdapter
-from config import AgentConfig, load_config
+from config import AgentConfig, ConfigError, load_config
 from core.executor import run_trading_cycle
 from llm.news_fetcher import NewsFetcher
 from llm.veto_gate import LlmVetoGate
@@ -29,6 +29,8 @@ def _ensure_firebase_app() -> None:
 
 
 def _build_adapter(mode: str, cfg: AgentConfig, store: FirestoreStore) -> ExchangeAdapter:
+    if cfg.exchange.name.lower() != "poloniex":
+        raise ConfigError(f"Unsupported exchange adapter: {cfg.exchange.name!r}")
     norm_mode = mode.upper()
     if norm_mode == "SHADOW":
         public_adapter = PoloniexSpotAdapter(cfg.exchange, allow_private_writes=False)
@@ -108,11 +110,17 @@ def telegram_webhook(req: https_fn.Request) -> https_fn.Response:
     tg_client = TelegramClient(cfg.telegram, bot_token=ops_secrets.telegram_bot_token)
 
     created_adapters: list[ExchangeAdapter] = []
+    created_news_fetchers: list[NewsFetcher] = []
 
     def _adapter_factory(mode: str) -> ExchangeAdapter:
         ad = _build_adapter(mode, cfg, store)
         created_adapters.append(ad)
         return ad
+
+    def _news_fetcher_factory() -> NewsFetcher:
+        nf = NewsFetcher(cfg.news)
+        created_news_fetchers.append(nf)
+        return nf
 
     handler = TelegramWebhookHandler(
         config=cfg,
@@ -120,6 +128,8 @@ def telegram_webhook(req: https_fn.Request) -> https_fn.Response:
         store=store,
         adapter_factory=_adapter_factory,
         telegram_client=tg_client,
+        news_fetcher_factory=_news_fetcher_factory,
+        veto_gate_factory=lambda: LlmVetoGate(cfg.llm, api_key=ops_secrets.gemini_api_key),
     )
     try:
         status_code, body = handler.handle_request(
@@ -133,4 +143,6 @@ def telegram_webhook(req: https_fn.Request) -> https_fn.Response:
             close_fn = getattr(ad, "close", None)
             if callable(close_fn):
                 close_fn()
+        for nf in created_news_fetchers:
+            nf.close()
         tg_client.close()

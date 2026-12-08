@@ -1,7 +1,9 @@
 """Integration tests for reconciler, dust boundary, cashflow HWM, and cycle executor."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any, Sequence
 import pytest
 
 from adapters.base import (
@@ -15,7 +17,7 @@ from adapters.base import (
     WalletActivity,
 )
 from config import load_config
-from core.executor import run_trading_cycle
+from core.executor import execute_flatten, run_trading_cycle
 from core.reconciler import reconcile_state
 from core.strategies.base import EntryCandidate, ExitSignal
 from llm.news_fetcher import NewsFetchResult
@@ -58,28 +60,42 @@ class _MockExchange:
         self.canceled_open_orders = False
         self.market_sells: list[tuple[str, Decimal]] = []
 
-    def get_market_rules(self, symbols):
+    def get_market_rules(self, symbols: Sequence[str]) -> dict[str, MarketRules]:
         return {
             s: MarketRules(s, s.split("_")[0], "USDT", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
             for s in symbols
         }
 
-    def get_currency_health(self, assets):
+    def get_currency_health(self, assets: Sequence[str]) -> dict[str, CurrencyHealth]:
         return {a: CurrencyHealth(a, True, True, True, "NORMAL") for a in assets}
 
-    def get_candles(self, symbol, interval, limit, start_time_ms=None, end_time_ms=None):
+    def get_candles(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int,
+        start_time_ms: int | None = None,
+        end_time_ms: int | None = None,
+    ) -> list[Candle]:
         return self.candles[symbol][-limit:]
 
-    def get_orderbook_top(self, symbol):
+    def get_orderbook_top(self, symbol: str) -> OrderBookTop:
         return OrderBookTop(symbol, self.book_price - Decimal("0.1"), Decimal("10"), self.book_price, Decimal("10"), 1700000000000)
 
-    def get_balances(self):
+    def get_balances(self) -> dict[str, Balance]:
         return dict(self.balances)
 
-    def get_wallet_activity(self, start_time_ms, end_time_ms):
+    def get_wallet_activity(self, start_time_ms: int, end_time_ms: int) -> list[WalletActivity]:
         return list(self.activities)
 
-    def place_ioc_limit_order(self, symbol, side, quantity, limit_price, client_order_id):
+    def place_ioc_limit_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: Decimal,
+        limit_price: Decimal,
+        client_order_id: str,
+    ) -> OrderFill:
         if side == "BUY" and self.fill_qty_override is not None:
             qty = self.fill_qty_override
         elif side == "SELL" and self.sell_fill_qty_override is not None:
@@ -88,39 +104,57 @@ class _MockExchange:
             qty = quantity
         return OrderFill("ord_1", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDT", "FILLED")
 
-    def place_market_order(self, symbol, side, quantity, client_order_id):
+    def place_market_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: Decimal,
+        client_order_id: str,
+    ) -> OrderFill:
         if side == "SELL":
             self.market_sells.append((symbol, quantity))
         qty = self.sell_fill_qty_override if (side == "SELL" and self.sell_fill_qty_override is not None) else quantity
         return OrderFill("ord_m", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDT", "FILLED")
 
-    def create_stop_order(self, symbol, side, quantity, stop_price, client_order_id):
+    def create_stop_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: Decimal,
+        stop_price: Decimal,
+        client_order_id: str,
+    ) -> StopOrder:
         if self.fail_create_stop:
             raise RuntimeError("Poloniex smartorders 500")
         stp = StopOrder("stp_new", client_order_id, symbol, side, quantity, stop_price, "PENDING")
         self.stops["stp_new"] = stp
         return stp
 
-    def replace_stop_order(self, smart_order_id, new_stop_price, client_order_id):
+    def replace_stop_order(
+        self,
+        smart_order_id: str,
+        new_stop_price: Decimal,
+        client_order_id: str,
+    ) -> StopOrder:
         old = self.stops[smart_order_id]
         stp = StopOrder("stp_rat", client_order_id, old.symbol, old.side, old.quantity, new_stop_price, "PENDING")
         self.stops.pop(smart_order_id, None)
         self.stops["stp_rat"] = stp
         return stp
 
-    def cancel_stop_order(self, smart_order_id):
+    def cancel_stop_order(self, smart_order_id: str) -> None:
         self.stops.pop(smart_order_id, None)
 
-    def cancel_all_open_orders(self, symbols=None):
+    def cancel_all_open_orders(self, symbols: Sequence[str] | None = None) -> None:
         self.canceled_open_orders = True
 
-    def cancel_all_stop_orders(self, symbols=None):
+    def cancel_all_stop_orders(self, symbols: Sequence[str] | None = None) -> None:
         self.stops.clear()
 
-    def list_open_stop_orders(self):
+    def list_open_stop_orders(self) -> list[StopOrder]:
         return [s for s in self.stops.values() if s.state == "PENDING"]
 
-    def get_stop_order(self, smart_order_id):
+    def get_stop_order(self, smart_order_id: str) -> StopOrder | None:
         return self.stops.get(smart_order_id)
 
 
@@ -133,7 +167,7 @@ class _StubVetoGate:
     def __init__(self, decision: str = "APPROVE") -> None:
         self._decision = decision
 
-    def evaluate(self, **kwargs) -> VetoOutcome:
+    def evaluate(self, **kwargs: Any) -> VetoOutcome:
         return VetoOutcome(
             decision=self._decision,
             confidence=0.9,
@@ -218,15 +252,33 @@ class _StubStrategy:
         self._entry_sym = entry_sym
         self._exit_sym = exit_sym
 
-    def prepare(self, candles):
+    def prepare(self, candles: Sequence[Candle]) -> None:
         return None
 
-    def evaluate_open(self, *, symbol, candles, bar_index, prepared, current_stop_price, tick_size):
+    def evaluate_open(
+        self,
+        *,
+        symbol: str,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: Any,
+        current_stop_price: Decimal,
+        tick_size: Decimal,
+    ) -> ExitSignal | None:
         if symbol == self._exit_sym:
             return ExitSignal(symbol, candles[bar_index].close, "TREND_EXIT", candles[bar_index].close)
         return None
 
-    def evaluate_entry(self, *, symbol, candles, bar_index, prepared, has_open_position, cooldown_remaining_bars):
+    def evaluate_entry(
+        self,
+        *,
+        symbol: str,
+        candles: Sequence[Candle],
+        bar_index: int,
+        prepared: Any,
+        has_open_position: bool,
+        cooldown_remaining_bars: int,
+    ) -> EntryCandidate | None:
         if symbol == self._entry_sym and not has_open_position and cooldown_remaining_bars == 0:
             return EntryCandidate(
                 symbol=symbol,
@@ -238,9 +290,18 @@ class _StubStrategy:
             )
         return None
 
+    def is_regime_bullish(self, *, candles: Sequence[Candle], bar_index: int, prepared: Any) -> bool:
+        return True
 
-def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(monkeypatch) -> None:
+    def stop_atr_at(self, prepared: Any, bar_index: int) -> Decimal | None:
+        return Decimal("2")
+
+
+def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cfg = load_config()
+    cfg = replace(cfg, strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)))
     now = datetime(2026, 12, 7, 16, 1, tzinfo=timezone.utc)
     start_dt = now - timedelta(hours=4 * 12)
     candles = {s: _make_candles(12, start_dt=start_dt) for s in cfg.exchange.watchlist}
@@ -286,8 +347,9 @@ def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(monkeyp
     assert store.load_cycle_snapshot(cfg.exchange.watchlist).runtime.halted is True
 
 
-def test_executor_daily_heartbeat_vs_quiet_cycle(monkeypatch) -> None:
+def test_executor_daily_heartbeat_vs_quiet_cycle(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = load_config()
+    cfg = replace(cfg, strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)))
     # Poloniex 00:00 UTC boundary candle closes at 23:59:59.999Z -> heartbeat notification enabled.
     hb_now = datetime(2026, 12, 7, 0, 1, tzinfo=timezone.utc)
     start_hb = datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc)
@@ -366,8 +428,11 @@ def test_reconciler_requires_market_rules_without_fallback() -> None:
         )
 
 
-def test_executor_unfilled_exit_keeps_position_open_and_halts(monkeypatch) -> None:
+def test_executor_unfilled_exit_keeps_position_open_and_halts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cfg = load_config()
+    cfg = replace(cfg, strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)))
     now = datetime(2026, 12, 7, 16, 1, tzinfo=timezone.utc)
     start_dt = now - timedelta(hours=4 * 12)
     candles = {s: _make_candles(12, start_dt=start_dt) for s in cfg.exchange.watchlist}
@@ -421,3 +486,138 @@ def test_executor_unfilled_exit_keeps_position_open_and_halts(monkeypatch) -> No
     assert after_snap.positions["BTC_USDT"].status == "OPEN"
     assert after_snap.runtime.halted is True
     assert after_snap.runtime.halt_reason == "EXIT_ORDER_UNFILLED:BTC_USDT"
+
+
+def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = load_config()
+    cfg = replace(cfg, strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)))
+    now = datetime(2026, 12, 7, 16, 1, tzinfo=timezone.utc)
+    start_dt = now - timedelta(hours=4 * 12)
+    candles = {s: _make_candles(12, start_dt=start_dt) for s in cfg.exchange.watchlist}
+
+    db = FakeFirestoreClient(clock_fn=lambda: now)
+    store = FirestoreStore(db, now_fn=lambda: now)
+    store.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))}, candles=candles)
+
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDT"))
+    run_trading_cycle(
+        config=cfg,
+        adapter=ex,
+        store=store,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=_StubVetoGate("APPROVE"),  # type: ignore[arg-type]
+        now_fn=lambda: now,
+        sleeper=lambda _: None,
+    )
+    opened_pos = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"]
+    ex.balances["BTC"] = Balance("BTC", opened_pos.qty, Decimal("0"))
+    ex.balances["USDT"] = Balance("USDT", Decimal("400.00") - (opened_pos.qty * opened_pos.entry_price), Decimal("0"))
+
+    # Seed consecutive_errors = 1; partial unfilled exit must keep position OPEN with remaining qty,
+    # halt, and NOT reset consecutive_errors to 0 because errors_log is non-empty.
+    pf = store.load_cycle_snapshot(cfg.exchange.watchlist).portfolio
+    store.update_portfolio_state(pf.revision, consecutive_errors=1)
+
+    ex.sell_fill_qty_override = opened_pos.qty / Decimal("4")  # IOC + MKT together fill 50%, leaving >= minAmount
+    later = now + timedelta(hours=4)
+    ex.candles = {s: _make_candles(12, start_dt=later - timedelta(hours=4 * 12)) for s in cfg.exchange.watchlist}
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(exit_sym="BTC_USDT"))
+    res_partial = run_trading_cycle(
+        config=cfg,
+        adapter=ex,
+        store=store,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=_StubVetoGate("APPROVE"),  # type: ignore[arg-type]
+        now_fn=lambda: later,
+        sleeper=lambda _: None,
+    )
+    assert any(a["action"] == "EXIT_ORDER_PARTIAL_UNFILLED" for a in res_partial.actions)
+    snap_after = store.load_cycle_snapshot(cfg.exchange.watchlist)
+    assert snap_after.positions["BTC_USDT"].status == "OPEN"
+    assert snap_after.positions["BTC_USDT"].qty > Decimal("0")
+    assert snap_after.positions["BTC_USDT"].smart_order_id == ""
+    assert snap_after.runtime.halted is True
+    assert snap_after.runtime.halt_reason == "EXIT_ORDER_PARTIAL_UNFILLED:BTC_USDT"
+    assert snap_after.portfolio.consecutive_errors == 1
+
+    # Sub-hourly heartbeat check: 00:15 UTC close (00:15:00 boundary -> minute != 0) is NOT heartbeat,
+    # while 00:00 UTC close (minute == 0) IS heartbeat.
+    hb_min15 = datetime(2026, 12, 8, 0, 16, tzinfo=timezone.utc)
+    db_hb = FakeFirestoreClient(clock_fn=lambda: hb_min15)
+    store_hb = FirestoreStore(db_hb, now_fn=lambda: hb_min15)
+    store_hb.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    sub_candles = []
+    start_sub = datetime(2026, 12, 7, 21, 15, tzinfo=timezone.utc)
+    for idx in range(12):
+        o_dt = start_sub + timedelta(minutes=15 * idx)
+        c_dt = o_dt + timedelta(minutes=15) - timedelta(milliseconds=1)
+        sub_candles.append(
+            Candle(
+                open_time_ms=int(o_dt.timestamp() * 1000),
+                close_time_ms=int(c_dt.timestamp() * 1000),
+                open=Decimal("100"),
+                high=Decimal("101"),
+                low=Decimal("99"),
+                close=Decimal("100"),
+                volume=Decimal("10"),
+                quote_volume=Decimal("1000"),
+            )
+        )
+    ex_sub = _MockExchange(
+        balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))},
+        candles={s: sub_candles for s in cfg.exchange.watchlist},
+    )
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy())
+    res_sub = run_trading_cycle(
+        config=cfg,
+        adapter=ex_sub,
+        store=store_hb,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=_StubVetoGate(),  # type: ignore[arg-type]
+        now_fn=lambda: hb_min15,
+        sleeper=lambda _: None,
+    )
+    assert res_sub.is_heartbeat is False
+
+
+def test_execute_flatten_survives_single_symbol_orderbook_error() -> None:
+    cfg = load_config()
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    db = FakeFirestoreClient(clock_fn=lambda: now)
+    store = FirestoreStore(db, now_fn=lambda: now)
+    store.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    candles = {s: _make_candles(10) for s in cfg.exchange.watchlist}
+
+    class _PartialBookFailExchange(_MockExchange):
+        def get_orderbook_top(self, symbol: str) -> OrderBookTop:
+            if symbol == "BTC_USDT":
+                raise RuntimeError("orderbook timeout")
+            return super().get_orderbook_top(symbol)
+
+    ex = _PartialBookFailExchange(
+        balances={
+            "USDT": Balance("USDT", Decimal("200"), Decimal("0")),
+            "BTC": Balance("BTC", Decimal("0.01"), Decimal("0")),
+            "ETH": Balance("ETH", Decimal("1.0"), Decimal("0")),
+        },
+        candles=candles,
+    )
+    res = execute_flatten(config=cfg, adapter=ex, store=store)
+    assert any("BTC_USDT: orderbook timeout" in e for e in res.errors)
+    assert any(item.startswith("ETH_USDT:") for item in res.liquidated_symbols)
+    assert store.load_runtime_config().halted is True

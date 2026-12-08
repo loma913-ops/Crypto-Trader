@@ -11,7 +11,8 @@ from typing import Any
 
 from adapters.base import Candle, MarketRules
 from adapters.poloniex import PoloniexSpotAdapter
-from config import AgentConfig, load_config
+from config import REGISTERED_STRATEGIES, AgentConfig, load_config
+from core.strategies.registry import build_strategy
 
 
 def _candle_to_dict(c: Candle) -> dict[str, object]:
@@ -123,6 +124,38 @@ def download_all(cfg: AgentConfig | None = None) -> Path:
                 encoding="utf-8",
             )
             print(f"Saved {len(candles)} candles (gaps={gap_count}) for {symbol} -> {candle_path}")
+
+        if config.strategy.mtf.enabled:
+            max_warmup = max(
+                build_strategy(config.strategy, name).warmup_bars
+                for name in REGISTERED_STRATEGIES
+            )
+            regime_interval = config.strategy.mtf.regime_interval
+            regime_step_sec = config.strategy.mtf.regime_interval_seconds
+            regime_step_ms = regime_step_sec * 1000
+            regime_last_closed_ms = (now_ms // regime_step_ms) * regime_step_ms
+            regime_start_ms = start_ms - (max_warmup * regime_step_ms)
+
+            for symbol in config.exchange.watchlist:
+                regime_candles = fetch_symbol_history(
+                    adapter=adapter,
+                    symbol=symbol,
+                    interval=regime_interval,
+                    interval_seconds=regime_step_sec,
+                    candles_per_page=config.exchange.candles_per_page,
+                    start_time_ms=regime_start_ms,
+                    end_time_ms=regime_last_closed_ms,
+                )
+                regime_gap_count = count_candle_gaps(regime_candles, regime_step_sec)
+                regime_path = out_dir / f"{symbol}_{regime_interval}.json"
+                regime_path.write_text(
+                    json.dumps([_candle_to_dict(c) for c in regime_candles]),
+                    encoding="utf-8",
+                )
+                print(
+                    f"Saved {len(regime_candles)} {regime_interval} candles "
+                    f"(gaps={regime_gap_count}) for {symbol} -> {regime_path}"
+                )
 
     return out_dir
 

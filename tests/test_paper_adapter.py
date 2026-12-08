@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Sequence
 import pytest
 
 from adapters.base import Candle, CurrencyHealth, MarketRules, OrderBookTop
@@ -21,15 +22,22 @@ class _StubPublicAdapter:
     def close(self) -> None:
         self.closed = True
 
-    def get_market_rules(self, symbols):
+    def get_market_rules(self, symbols: Sequence[str]) -> dict[str, MarketRules]:
         return {
             "BTC_USDT": MarketRules("BTC_USDT", "BTC", "USDT", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL")
         }
 
-    def get_currency_health(self, assets):
+    def get_currency_health(self, assets: Sequence[str]) -> dict[str, CurrencyHealth]:
         return {a: CurrencyHealth(a, True, True, True, "NORMAL") for a in assets}
 
-    def get_candles(self, symbol, interval, limit, start_time_ms=None, end_time_ms=None):
+    def get_candles(
+        self,
+        symbol: str,
+        interval: str,
+        limit: int,
+        start_time_ms: int | None = None,
+        end_time_ms: int | None = None,
+    ) -> list[Candle]:
         return []
 
     def get_orderbook_top(self, symbol: str) -> OrderBookTop:
@@ -129,3 +137,20 @@ def test_paper_close_and_invalid_side_validation() -> None:
         with pytest.raises(ValueError, match="Unsupported order side"):
             adapter.create_stop_order("BTC_USDT", "HOLD", Decimal("0.001"), Decimal("95000"), "bad2")
     assert pub.closed is True
+
+
+def test_paper_market_order_buy_quote_amount_and_sell_base_qty() -> None:
+    now = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    adapter, _ = _setup_paper(now)
+
+    # BUY MARKET interprets quantity as quote USDT amount (Poloniex Spot V3 parity).
+    buy_fill = adapter.place_market_order("BTC_USDT", "BUY", Decimal("100.20"), "mkt_buy")
+    expected_qty = Decimal("100.20") / (Decimal("100000") * Decimal("1.002"))
+    assert buy_fill.status == "FILLED"
+    assert buy_fill.filled_qty == expected_qty
+    assert buy_fill.avg_price == Decimal("100200.000")
+
+    sell_fill = adapter.place_market_order("BTC_USDT", "SELL", expected_qty, "mkt_sell")
+    assert sell_fill.status == "FILLED"
+    assert sell_fill.filled_qty == expected_qty
+    assert adapter.get_balances()["BTC"].total == Decimal("0")

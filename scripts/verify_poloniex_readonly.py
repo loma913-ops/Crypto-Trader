@@ -26,6 +26,8 @@ def main() -> None:
     )
     parser.add_argument("--days", type=int, default=7, help="Lookback window in days (default: 7).")
     args = parser.parse_args()
+    if args.days < 1:
+        parser.error("--days must be >= 1")
 
     cfg = load_config(REPO_ROOT / "config" / "agent_config.toml")
     ex_secrets = load_exchange_secrets(cfg.firebase.exchange_secret_name, required=True)

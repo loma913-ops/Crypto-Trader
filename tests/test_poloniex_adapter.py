@@ -224,3 +224,27 @@ def test_poloniex_currency_health_uses_trade_enable_and_delisted_flags() -> None
     )
     with pytest.raises(ExchangeAPIError, match="tradeEnable"):
         bad_adapter.get_currency_health(["BTC"])
+
+
+def test_poloniex_public_parsers_fail_fast_on_missing_fields() -> None:
+    clock = _FakeClock()
+
+    def _adapter_for(payload: object) -> PoloniexSpotAdapter:
+        client = httpx.Client(
+            base_url="https://api.poloniex.com",
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload)),
+        )
+        return PoloniexSpotAdapter(
+            _exchange_cfg(),
+            http_client=client,
+            rate_limiter=TokenBucketRateLimiter(5.0, 5, clock=clock, sleeper=clock.sleep),
+            sleeper=clock.sleep,
+        )
+
+    bad_markets = _adapter_for([{"symbol": "BTC_USDT", "symbolTradeLimit": {"priceScale": 2}}])
+    with pytest.raises(ExchangeAPIError, match="quantityScale"):
+        bad_markets.get_market_rules(["BTC_USDT"])
+
+    bad_ob = _adapter_for({"bids": ["100", "1"], "asks": ["101", "1"]})
+    with pytest.raises(ExchangeAPIError, match="timestamp"):
+        bad_ob.get_orderbook_top("BTC_USDT")

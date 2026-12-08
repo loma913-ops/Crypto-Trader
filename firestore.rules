@@ -61,14 +61,14 @@
 //   Append-only historical ledger of trade lifecycles and position mutations.
 //   Fields: event_type (string: ENTRY_OPENED | STOP_RATCHETED | EXIT_TREND |
 //           EXIT_STOP_TRIGGERED | EXIT_FLATTEN | PARTIAL_FILL_DUST),
-//           strategy_name (string), exit_reason (string/null),
+//           strategy_name (string), exit_reason (string),
 //           qty (decimal string), price (decimal string),
-//           fee_usdt (decimal string), realized_pnl_usdt (decimal string/null),
-//           smart_order_id (string/null), client_order_id (string/null),
+//           fee_usdt (decimal string), realized_pnl_usdt (decimal string),
+//           smart_order_id (string), client_order_id (string),
 //           createdAt (timestamp)
 //
 // Collection: cycles/{cycle_id}
-//   Audit log of every 4-hour strategy evaluation cycle.
+//   Audit log of every scheduled strategy evaluation cycle.
 //   Fields: strategy_name (string), candle_close_at (timestamp),
 //           equity_usdt (decimal string), signals (list), actions (list),
 //           errors (list), duration_ms (int), createdAt (timestamp)

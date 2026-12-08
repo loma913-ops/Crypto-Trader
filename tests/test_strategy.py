@@ -3,8 +3,9 @@
 from decimal import Decimal
 import pytest
 
-from adapters.base import Candle
+from adapters.base import Candle, MarketRules
 from config import DonchianEmaConfig, StrategyCommonConfig, load_config
+import core.strategy as strategy_facade
 from core.strategies.base import (
     EntryCandidate,
     ExitSignal,
@@ -179,3 +180,11 @@ def test_rank_entry_candidates_score_and_tiebreak() -> None:
         ["BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT"],
     )
     assert [c.symbol for c in ranked] == ["SOL_USDT", "BTC_USDT", "LINK_USDT"]
+
+
+def test_strategy_facade_exports_and_market_rules_lot_size() -> None:
+    for symbol_name in strategy_facade.__all__:
+        assert hasattr(strategy_facade, symbol_name)
+    rules = MarketRules("BTC_USDT", "BTC", "USDT", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL")
+    assert rules.tick_size == Decimal("0.01")
+    assert rules.lot_size == Decimal("0.000001")

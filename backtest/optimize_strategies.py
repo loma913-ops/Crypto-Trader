@@ -13,6 +13,9 @@ from backtest.run_backtest import (
     BacktestSummary,
     align_candles,
     compute_buy_and_hold_benchmark,
+    format_timeframe_label,
+    load_regime_candles_if_enabled,
+    resolve_aligned_start_bar,
     run_simulation,
 )
 from config import (
@@ -350,7 +353,8 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
         sym: load_cached_candles(cfg.backtest.candles_dir, sym, cfg.exchange.candle_interval)
         for sym in cfg.exchange.watchlist
     }
-    common_ts, _ = align_candles(candles_by_symbol)
+    regime_candles_by_symbol = load_regime_candles_if_enabled(cfg)
+    common_ts, index_by_sym = align_candles(candles_by_symbol)
     total_bars = len(common_ts)
 
     grids_by_strat: dict[str, list[GridCandidate]] = {
@@ -363,10 +367,26 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
     all_warmups = [s.warmup_bars for s in baselines_by_strat.values()]
     for candidates in grids_by_strat.values():
         all_warmups.extend(c.strategy.warmup_bars for c in candidates)
-    aligned_start = max(all_warmups)
+    max_warmup = max(all_warmups)
+    aligned_start = resolve_aligned_start_bar(
+        cfg=cfg,
+        common_ts=common_ts,
+        index_by_sym=index_by_sym,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        warmup_bars=max_warmup,
+    )
 
     usable_bars = total_bars - aligned_start
+    if usable_bars < 2:
+        raise ValueError(
+            f"Insufficient usable bars ({usable_bars}) after aligned_start={aligned_start} for Train/Holdout split."
+        )
     split_bar = aligned_start + int(Decimal(usable_bars) * opt.train_ratio)
+    if not (aligned_start < split_bar < total_bars):
+        raise ValueError(
+            f"Invalid Train/Holdout split_bar={split_bar} for aligned_start={aligned_start}, total_bars={total_bars}."
+        )
 
     train_start_dt = datetime.fromtimestamp(common_ts[aligned_start] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
     train_end_dt = datetime.fromtimestamp(common_ts[split_bar - 1] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -387,11 +407,13 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
         end_bar_offset=total_bars,
     )
 
+    timeframe_desc = format_timeframe_label(cfg)
+
     lines: list[str] = [
         "# Anti-Overfitting Strategy Optimization Report",
         "",
         f"- **Generated:** {generated_at}",
-        f"- **Timeframe:** `{cfg.exchange.candle_interval}` ({cfg.exchange.candle_interval_seconds}s)",
+        f"- **Timeframe:** {timeframe_desc}",
         f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), net-liquidation end valuation",
         f"- **Train Window ({opt.train_ratio * 100:.0f}%):** `{train_start_dt}` to `{train_end_dt}` ({split_bar - aligned_start} bars) | Equal-Weight B&H: `{train_bh.basket_return_pct:+.2f}%` (MaxDD `{train_bh.basket_max_drawdown_pct:.2f}%`)",
         f"- **Untouched Holdout Window ({(Decimal('1') - opt.train_ratio) * 100:.0f}%):** `{hold_start_dt}` to `{hold_end_dt}` ({total_bars - split_bar} bars) | Equal-Weight B&H: `{holdout_bh.basket_return_pct:+.2f}%` (MaxDD `{holdout_bh.basket_max_drawdown_pct:.2f}%`)",
@@ -426,6 +448,7 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
                 initial_capital_usdt=cfg.backtest.initial_capital_usdt,
                 start_bar_offset=aligned_start,
                 end_bar_offset=split_bar,
+                regime_candles_by_symbol=regime_candles_by_symbol,
             )
             raw_train.append((cand, tr_res))
 
@@ -443,6 +466,7 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
             initial_capital_usdt=cfg.backtest.initial_capital_usdt,
             start_bar_offset=aligned_start,
             end_bar_offset=split_bar,
+            regime_candles_by_symbol=regime_candles_by_symbol,
         )
         base_hold = run_simulation(
             config=cfg,
@@ -452,6 +476,7 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
             initial_capital_usdt=cfg.backtest.initial_capital_usdt,
             start_bar_offset=split_bar,
             end_bar_offset=total_bars,
+            regime_candles_by_symbol=regime_candles_by_symbol,
         )
 
         # Evaluate ONLY the top N Train-selected plateau candidates once on the untouched Holdout
@@ -466,6 +491,7 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
                 initial_capital_usdt=cfg.backtest.initial_capital_usdt,
                 start_bar_offset=split_bar,
                 end_bar_offset=total_bars,
+                regime_candles_by_symbol=regime_candles_by_symbol,
             )
             verdict = classify_holdout_verdict(ev, h_res, holdout_bh.basket_return_pct, opt)
             validated_top.append(HoldoutValidatedCandidate(evaluated=ev, holdout=h_res, verdict=verdict))

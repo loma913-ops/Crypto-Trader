@@ -18,17 +18,11 @@ from adapters.base import (
     StopOrder,
     WalletActivity,
     split_symbol,
+    validate_order_side,
 )
 from config import PaperConfig
 from ops.clock import utc_now
 from ops.store import FirestoreStore, PaperAccountDoc, PaperStopOrderRecord
-
-
-def _validate_order_side(side: str) -> str:
-    norm_side = side.strip().upper()
-    if norm_side not in {"BUY", "SELL"}:
-        raise ValueError(f"Unsupported order side: {side!r}")
-    return norm_side
 
 
 def _to_stop_order(rec: PaperStopOrderRecord) -> StopOrder:
@@ -197,7 +191,7 @@ class PaperAdapter(ExchangeAdapter):
         fill_price: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        norm_side = _validate_order_side(side)
+        norm_side = validate_order_side(side)
         base_asset, quote_asset = split_symbol(symbol, self._quote_currency)
         fee_rate = self._paper_cfg.taker_fee_pct
         order_id = f"paper_ord_{uuid.uuid4().hex[:12]}"
@@ -297,7 +291,7 @@ class PaperAdapter(ExchangeAdapter):
         limit_price: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        norm_side = _validate_order_side(side)
+        norm_side = validate_order_side(side)
         book = self.get_orderbook_top(symbol)
         slip_rate = self._paper_cfg.slippage_pct
 
@@ -345,7 +339,8 @@ class PaperAdapter(ExchangeAdapter):
         quantity: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        norm_side = _validate_order_side(side)
+        """Simulate MARKET order (BUY treats `quantity` as quote amount; SELL treats `quantity` as base qty)."""
+        norm_side = validate_order_side(side)
         book = self.get_orderbook_top(symbol)
         slip_rate = self._paper_cfg.slippage_pct
         fill_price = (
@@ -355,10 +350,11 @@ class PaperAdapter(ExchangeAdapter):
         )
         if fill_price <= Decimal("0"):
             raise ValueError(f"Non-positive top-of-book price for {symbol} {norm_side}: {fill_price}")
+        exec_qty = (quantity / fill_price) if norm_side == "BUY" else quantity
         return self._execute_virtual_fill(
             symbol=symbol,
             side=norm_side,
-            quantity=quantity,
+            quantity=exec_qty,
             fill_price=fill_price,
             client_order_id=client_order_id,
         )
@@ -374,7 +370,7 @@ class PaperAdapter(ExchangeAdapter):
         client_order_id: str,
     ) -> StopOrder:
         smart_id = f"paper_stop_{uuid.uuid4().hex[:12]}"
-        norm_side = _validate_order_side(side)
+        norm_side = validate_order_side(side)
         now = self._now_fn()
 
         def _mutator(

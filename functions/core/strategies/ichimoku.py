@@ -47,8 +47,10 @@ def compute_ichimoku_components(
     two = Decimal("2")
     future_span_a: list[Decimal | None] = [None] * n
     for idx in range(n):
-        if tenkan[idx] is not None and kijun[idx] is not None:
-            future_span_a[idx] = (tenkan[idx] + kijun[idx]) / two
+        tenkan_val = tenkan[idx]
+        kijun_val = kijun[idx]
+        if tenkan_val is not None and kijun_val is not None:
+            future_span_a[idx] = (tenkan_val + kijun_val) / two
 
     disp = params.displacement
     current_span_a: list[Decimal | None] = [None] * n
@@ -179,30 +181,34 @@ class IchimokuStrategy:
         cur_b = prepared.current_span_b[bar_index]
 
         mode = self._params.exit_mode
-        if mode == "kijun_cross" and kijun_val is not None and close < kijun_val:
-            return ExitSignal(
-                symbol=symbol,
-                close=close,
-                reason="ICHIMOKU_KIJUN_CROSS",
-                reference_price=kijun_val,
-            )
-        if mode == "kumo_break" and cur_a is not None and cur_b is not None:
-            kumo_bottom = min(cur_a, cur_b)
-            if close < kumo_bottom:
+        if mode == "kijun_cross":
+            if kijun_val is not None and close < kijun_val:
                 return ExitSignal(
                     symbol=symbol,
                     close=close,
-                    reason="ICHIMOKU_KUMO_BREAK",
-                    reference_price=kumo_bottom,
+                    reason="ICHIMOKU_KIJUN_CROSS",
+                    reference_price=kijun_val,
                 )
-        if mode == "tk_cross" and tenkan_val is not None and kijun_val is not None:
-            if tenkan_val < kijun_val:
+        elif mode == "kumo_break":
+            if cur_a is not None and cur_b is not None:
+                kumo_bottom = min(cur_a, cur_b)
+                if close < kumo_bottom:
+                    return ExitSignal(
+                        symbol=symbol,
+                        close=close,
+                        reason="ICHIMOKU_KUMO_BREAK",
+                        reference_price=kumo_bottom,
+                    )
+        elif mode == "tk_cross":
+            if tenkan_val is not None and kijun_val is not None and tenkan_val < kijun_val:
                 return ExitSignal(
                     symbol=symbol,
                     close=close,
                     reason="ICHIMOKU_TK_CROSS",
                     reference_price=kijun_val,
                 )
+        else:
+            raise ValueError(f"Unsupported Ichimoku exit_mode: {mode!r}")
 
         return evaluate_atr_ratchet(
             symbol=symbol,

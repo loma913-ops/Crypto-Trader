@@ -68,10 +68,16 @@ class HoldoutValidatedCandidate:
     verdict: str
 
 
-def compute_point_score(summary: BacktestSummary) -> Decimal:
+def compute_point_score(summary: BacktestSummary, opt_cfg: OptimizerConfig) -> Decimal:
     """Risk-adjusted Train score combining bounded Calmar Ratio and Profit Factor edge."""
-    clamped_calmar = max(Decimal("-2"), min(Decimal("5"), summary.calmar_ratio))
-    clamped_pf = max(Decimal("0"), min(Decimal("4"), summary.profit_factor))
+    clamped_calmar = max(
+        opt_cfg.calmar_score_min,
+        min(opt_cfg.calmar_score_max, summary.calmar_ratio),
+    )
+    clamped_pf = max(
+        Decimal("0"),
+        min(opt_cfg.profit_factor_score_max, summary.profit_factor),
+    )
     return clamped_calmar + (clamped_pf - Decimal("1"))
 
 
@@ -85,7 +91,7 @@ def score_plateau_candidates(
     opt_cfg: OptimizerConfig,
 ) -> list[EvaluatedCandidate]:
     """Rank candidates by L1-neighbor plateau stability rather than isolated single-point peaks."""
-    point_scores = [compute_point_score(summary) for _, summary in raw_results]
+    point_scores = [compute_point_score(summary, opt_cfg) for _, summary in raw_results]
 
     evaluated: list[EvaluatedCandidate] = []
     for idx, (cand, summary) in enumerate(raw_results):
@@ -134,13 +140,17 @@ def classify_holdout_verdict(
     ev: EvaluatedCandidate,
     holdout: BacktestSummary,
     holdout_bh_return_pct: Decimal,
+    opt_cfg: OptimizerConfig,
 ) -> str:
     """Assign transparent generalization verdict (PASS, CAUTION, or FAIL)."""
     if not ev.eligible:
         return "FAIL (NO_ROBUST_PLATEAU)"
     if holdout.total_return_pct > Decimal("0") and holdout.profit_factor > Decimal("1"):
         return "PASS"
-    if holdout.total_return_pct > holdout_bh_return_pct and holdout.max_drawdown_pct <= Decimal("25"):
+    if (
+        holdout.total_return_pct > holdout_bh_return_pct
+        and holdout.max_drawdown_pct <= opt_cfg.caution_max_holdout_drawdown_pct
+    ):
         return "CAUTION (DEFENSIVE_ONLY)"
     return "FAIL (OOS_DEGRADATION)"
 
@@ -403,6 +413,8 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
 
     for strat_name in opt.strategies:
         candidates = grids_by_strat[strat_name]
+        if not candidates:
+            raise ValueError(f"Optimizer grid for {strat_name!r} produced zero valid candidates.")
         raw_train: list[tuple[GridCandidate, BacktestSummary]] = []
         for cand in candidates:
             tr_res = run_simulation(
@@ -454,7 +466,7 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
                 start_bar_offset=split_bar,
                 end_bar_offset=total_bars,
             )
-            verdict = classify_holdout_verdict(ev, h_res, holdout_bh.basket_return_pct)
+            verdict = classify_holdout_verdict(ev, h_res, holdout_bh.basket_return_pct, opt)
             validated_top.append(HoldoutValidatedCandidate(evaluated=ev, holdout=h_res, verdict=verdict))
 
         best = validated_top[0]

@@ -18,8 +18,12 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.llm.model_id == "gemini-3.8-flash"
     assert cfg.news.min_successful_feeds == 1
     assert len(cfg.news.feeds) == 4
+    assert cfg.exchange.orderbook_depth_limit == 5
+    assert cfg.execution.smart_order_retry_delay_seconds == 0.5
+    assert cfg.news.rate_limit_429_cooldown_seconds == 2.0
     assert cfg.telegram.daily_heartbeat_utc_hour == 0
     assert cfg.telegram.llm_history_limit == 3
+    assert cfg.telegram.llm_stats_sample_limit == 50
     assert cfg.strategy.donchian_ema.ema_period == 200
     assert cfg.strategy.donchian_ema.donchian_entry_lookback == 30
     assert cfg.strategy.common.atr_stop_multiplier == Decimal("3.0")
@@ -30,6 +34,9 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.risk.risk_per_trade_pct == Decimal("0.010")
     assert cfg.backtest.initial_capital_usdt == Decimal("400.00")
     assert cfg.backtest.report_path == "reports/strategy_backtest_summary.md"
+    assert cfg.backtest.no_loss_profit_factor_cap == Decimal("999.99")
+    assert cfg.backtest.sensitivity_top_n == 5
+    assert cfg.backtest.min_viable_canary_trades == 5
     assert cfg.comparison.strategies == (
         "donchian_ema",
         "ichimoku",
@@ -38,6 +45,11 @@ def test_load_default_config_succeeds() -> None:
         "dual_ema_adx",
     )
     assert cfg.comparison.report_path == "reports/strategy_comparison.md"
+    assert cfg.comparison.profit_factor_cap == Decimal("5.0")
+    assert cfg.optimizer.calmar_score_min == Decimal("-2.0")
+    assert cfg.optimizer.calmar_score_max == Decimal("5.0")
+    assert cfg.optimizer.profit_factor_score_max == Decimal("4.0")
+    assert cfg.optimizer.caution_max_holdout_drawdown_pct == Decimal("25.0")
 
 
 def test_missing_config_file_raises_config_error(tmp_path: Path) -> None:
@@ -113,3 +125,22 @@ def test_missing_stage2_section_or_bad_news_feed_raises_config_error(tmp_path: P
     nan_file.write_text(nan_float, encoding="utf-8")
     with pytest.raises(ConfigError, match="must be finite"):
         load_config(nan_file)
+
+
+def test_extended_fail_fast_config_invariants(tmp_path: Path) -> None:
+    raw_toml = Path("config/agent_config.toml").read_text(encoding="utf-8")
+
+    cases = [
+        ("orderbook_depth_limit = 5", "orderbook_depth_limit = 7", "orderbook_depth_limit"),
+        ('"LINK_USDT"', '"BTC_USDT"', "Duplicate entries in exchange.watchlist"),
+        ('schedule_timezone = "UTC"', 'schedule_timezone = "Mars/Olympus"', "schedule_timezone"),
+        ("max_retry_delay_seconds = 30.0", "max_retry_delay_seconds = 0.5", "max_retry_delay_seconds"),
+        ("donchian_exit_lookback = 10", "donchian_exit_lookback = 30", "donchian_exit_lookback"),
+        ("llm_stats_sample_limit = 50", "llm_stats_sample_limit = 1", "llm_stats_sample_limit"),
+        ("orderbook_depth_limit = 5\n", "", "exchange.orderbook_depth_limit"),
+    ]
+    for idx, (old, new, pattern) in enumerate(cases):
+        bad_file = tmp_path / f"bad_inv_{idx}.toml"
+        bad_file.write_text(raw_toml.replace(old, new, 1), encoding="utf-8")
+        with pytest.raises(ConfigError, match=pattern):
+            load_config(bad_file)

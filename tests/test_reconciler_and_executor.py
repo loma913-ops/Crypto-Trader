@@ -17,10 +17,10 @@ from adapters.base import (
 from config import load_config
 from core.executor import run_trading_cycle
 from core.reconciler import reconcile_state
-from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
+from core.strategies.base import EntryCandidate, ExitSignal
 from llm.news_fetcher import NewsFetchResult
 from llm.veto_gate import VetoOutcome
-from ops.store import FirestoreStore, PositionEventDoc
+from ops.store import FirestoreStore
 from tests.fakes import FakeFirestoreClient
 
 
@@ -53,6 +53,7 @@ class _MockExchange:
         self.activities: list[WalletActivity] = []
         self.book_price = Decimal("100")
         self.fill_qty_override: Decimal | None = None
+        self.sell_fill_qty_override: Decimal | None = None
         self.fail_create_stop = False
         self.canceled_open_orders = False
         self.market_sells: list[tuple[str, Decimal]] = []
@@ -79,13 +80,19 @@ class _MockExchange:
         return list(self.activities)
 
     def place_ioc_limit_order(self, symbol, side, quantity, limit_price, client_order_id):
-        qty = self.fill_qty_override if (side == "BUY" and self.fill_qty_override is not None) else quantity
+        if side == "BUY" and self.fill_qty_override is not None:
+            qty = self.fill_qty_override
+        elif side == "SELL" and self.sell_fill_qty_override is not None:
+            qty = self.sell_fill_qty_override
+        else:
+            qty = quantity
         return OrderFill("ord_1", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDT", "FILLED")
 
     def place_market_order(self, symbol, side, quantity, client_order_id):
         if side == "SELL":
             self.market_sells.append((symbol, quantity))
-        return OrderFill("ord_m", client_order_id, symbol, side, quantity, self.book_price, Decimal("0.1"), "USDT", "FILLED")
+        qty = self.sell_fill_qty_override if (side == "SELL" and self.sell_fill_qty_override is not None) else quantity
+        return OrderFill("ord_m", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDT", "FILLED")
 
     def create_stop_order(self, symbol, side, quantity, stop_price, client_order_id):
         if self.fail_create_stop:
@@ -330,3 +337,87 @@ def test_executor_daily_heartbeat_vs_quiet_cycle(monkeypatch) -> None:
     assert res_q.is_heartbeat is False
     assert res_q.should_notify is False
     assert sent_msgs == []
+
+
+def test_reconciler_requires_market_rules_without_fallback() -> None:
+    cfg = load_config()
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    db = FakeFirestoreClient(clock_fn=lambda: now)
+    store = FirestoreStore(db, now_fn=lambda: now)
+    store.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
+    candles = {s: _make_candles(10) for s in cfg.exchange.watchlist}
+    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400"), Decimal("0"))}, candles=candles)
+    incomplete_rules = ex.get_market_rules(["BTC_USDT"])
+
+    with pytest.raises(ValueError, match="Missing MarketRules"):
+        reconcile_state(
+            config=cfg,
+            adapter=ex,
+            store=store,
+            snapshot=snap,
+            candles_by_symbol=candles,
+            market_rules=incomplete_rules,
+            now_fn=lambda: now,
+        )
+
+
+def test_executor_unfilled_exit_keeps_position_open_and_halts(monkeypatch) -> None:
+    cfg = load_config()
+    now = datetime(2026, 12, 7, 16, 1, tzinfo=timezone.utc)
+    start_dt = now - timedelta(hours=4 * 12)
+    candles = {s: _make_candles(12, start_dt=start_dt) for s in cfg.exchange.watchlist}
+
+    db = FakeFirestoreClient(clock_fn=lambda: now)
+    store = FirestoreStore(db, now_fn=lambda: now)
+    store.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))}, candles=candles)
+
+    # First open BTC_USDT cleanly.
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDT"))
+    res_open = run_trading_cycle(
+        config=cfg,
+        adapter=ex,
+        store=store,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=_StubVetoGate("APPROVE"),  # type: ignore[arg-type]
+        now_fn=lambda: now,
+        sleeper=lambda _: None,
+    )
+    assert any(a["action"] == "ENTRY_OPENED" for a in res_open.actions)
+    opened_pos = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"]
+    assert opened_pos.status == "OPEN"
+    ex.balances["BTC"] = Balance("BTC", opened_pos.qty, Decimal("0"))
+    ex.balances["USDT"] = Balance(
+        "USDT",
+        Decimal("400.00") - (opened_pos.qty * opened_pos.entry_price),
+        Decimal("0"),
+    )
+
+    # Next cycle triggers EXIT, but both IOC and MARKET sell return 0 filled_qty -> must NOT mark FLAT!
+    ex.sell_fill_qty_override = Decimal("0")
+    later = now + timedelta(hours=4)
+    ex.candles = {s: _make_candles(12, start_dt=later - timedelta(hours=4 * 12)) for s in cfg.exchange.watchlist}
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(exit_sym="BTC_USDT"))
+    res_exit = run_trading_cycle(
+        config=cfg,
+        adapter=ex,
+        store=store,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=_StubVetoGate("APPROVE"),  # type: ignore[arg-type]
+        now_fn=lambda: later,
+        sleeper=lambda _: None,
+    )
+    assert any(a["action"] == "EXIT_ORDER_UNFILLED" for a in res_exit.actions)
+    after_snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
+    assert after_snap.positions["BTC_USDT"].status == "OPEN"
+    assert after_snap.runtime.halted is True
+    assert after_snap.runtime.halt_reason == "EXIT_ORDER_UNFILLED:BTC_USDT"

@@ -6,10 +6,11 @@ import httpx
 import pytest
 
 from adapters.base import CurrencyHealth, MarketRules
-from config import LlmConfig, NewsConfig, NewsFeedConfig
+from config import ConfigError, LlmConfig, NewsConfig, NewsFeedConfig
 from core.strategies.base import EntryCandidate
 from llm.news_fetcher import NewsFetcher, NewsFetchResult, NewsHeadline
 from llm.veto_gate import LlmVetoGate
+from ops.rate_limit import TokenBucketRateLimiter
 
 
 def _news_cfg() -> NewsConfig:
@@ -21,6 +22,7 @@ def _news_cfg() -> NewsConfig:
         min_successful_feeds=1,
         rate_limit_requests_per_second=10.0,
         rate_limit_burst=10,
+        rate_limit_429_cooldown_seconds=2.0,
         global_keywords=("USDT", "Poloniex"),
         asset_keywords={"BTC": ("BTC", "Bitcoin")},
         feeds=(
@@ -105,6 +107,50 @@ def test_news_fetcher_all_feeds_failed() -> None:
     fetcher = NewsFetcher(_news_cfg(), http_client=client, now_fn=lambda: now)
     res = fetcher.fetch_for_asset("BTC")
     assert res.all_feeds_failed is True
+
+
+def test_news_fetcher_429_uses_config_cooldown_and_rejects_unconfigured_asset() -> None:
+    now_s = [0.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now_s[0]
+
+    def fake_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        now_s[0] += sec
+
+    cfg = NewsConfig(
+        lookback_hours=24,
+        request_timeout_seconds=5,
+        max_headlines_total=10,
+        max_headline_chars=120,
+        min_successful_feeds=1,
+        rate_limit_requests_per_second=10.0,
+        rate_limit_burst=10,
+        rate_limit_429_cooldown_seconds=3.5,
+        global_keywords=("USDT", "Poloniex"),
+        asset_keywords={"BTC": ("BTC", "Bitcoin")},
+        feeds=(
+            NewsFeedConfig("FeedA", "https://example.com/a.xml"),
+            NewsFeedConfig("FeedB", "https://example.com/b.xml"),
+        ),
+    )
+    limiter = TokenBucketRateLimiter(10.0, 10, clock=fake_clock, sleeper=fake_sleep)
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(429, text="slow down")))
+    fetcher = NewsFetcher(
+        cfg,
+        http_client=client,
+        rate_limiter=limiter,
+        now_fn=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc),
+    )
+
+    with pytest.raises(ConfigError, match="asset_keywords"):
+        fetcher.fetch_for_asset("DOGE")
+
+    res = fetcher.fetch_for_asset("BTC")
+    assert res.all_feeds_failed is True
+    assert sleeps == [pytest.approx(3.5)]
 
 
 class _FakeUsage:

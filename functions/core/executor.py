@@ -9,7 +9,7 @@ import time
 from typing import Any, Callable
 import uuid
 
-from adapters.base import Candle, CurrencyHealth, ExchangeAdapter, MarketRules, StopOrder
+from adapters.base import Candle, CurrencyHealth, ExchangeAdapter, StopOrder
 from config import AgentConfig
 from core.reconciler import ReconciliationResult, reconcile_state
 from core.risk import calculate_position_size, evaluate_circuit_breakers, floor_to_scale
@@ -17,28 +17,19 @@ from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal, rank
 from core.strategies.registry import build_strategy
 from llm.news_fetcher import NewsFetcher
 from llm.veto_gate import LlmVetoGate
+from ops.clock import utc_now
 from ops.store import (
     CycleRecordDoc,
+    CycleSnapshot,
     FirestoreStore,
     LlmDecisionDoc,
     PositionEventDoc,
 )
 
 
-def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
-
-
 def _client_order_id(prefix: str, symbol: str) -> str:
     clean_sym = symbol.replace("_", "")
     return f"{prefix}_{clean_sym}_{uuid.uuid4().hex[:10]}"
-
-
-def _base_asset(symbol: str, quote_currency: str) -> str:
-    suffix = f"_{quote_currency}"
-    if symbol.endswith(suffix):
-        return symbol[: -len(suffix)]
-    return symbol.split("_", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -107,7 +98,7 @@ def run_trading_cycle(
     news_fetcher: NewsFetcher,
     veto_gate: LlmVetoGate,
     notifier: Callable[[str], None] | None = None,
-    now_fn: Callable[[], datetime] = _utc_now,
+    now_fn: Callable[[], datetime] = utc_now,
     sleeper: Callable[[float], None] = time.sleep,
     perf_counter: Callable[[], float] = time.perf_counter,
 ) -> CycleExecutionResult:
@@ -252,6 +243,20 @@ def run_trading_cycle(
                                 if mkt_fill.fee_currency.upper() == quote
                                 else mkt_fill.fee * mkt_fill.avg_price
                             )
+
+                    if sell_qty > Decimal("0") and total_sold <= Decimal("0"):
+                        err_msg = f"{sym}: trend exit order unfilled (sell_qty={sell_qty})"
+                        errors_log.append(err_msg)
+                        actions_log.append({"action": "EXIT_ORDER_UNFILLED", "symbol": sym})
+                        alerts.append(f"CRITICAL: {err_msg}; position remains OPEN and bot HALTED_SOFT.")
+                        if not runtime.halted:
+                            runtime = store.update_runtime_config(
+                                runtime.revision,
+                                halted=True,
+                                halt_type="OPERATIONAL",
+                                halt_reason=f"EXIT_ORDER_UNFILLED:{sym}",
+                            )
+                        continue
 
                     avg_exit_price = (
                         total_proceeds / total_sold if total_sold > Decimal("0") else book.best_bid
@@ -500,7 +505,7 @@ def run_trading_cycle(
                             except Exception as exc:
                                 stop_err = str(exc)
                                 if attempt + 1 < stop_attempts:
-                                    sleeper(0.5)
+                                    sleeper(config.execution.smart_order_retry_delay_seconds)
 
                         if stop_order is None:
                             # Persist HALTED_SOFT BEFORE emergency sell so failures never leave halted=False.
@@ -510,16 +515,18 @@ def run_trading_cycle(
                                 halt_type="OPERATIONAL",
                                 halt_reason=f"UNPROTECTED_POSITION_SMART_ORDER_FAILED:{sym}",
                             )
-                            em_cid = _client_order_id("emx", sym)
+                            emergency_client_order_id = _client_order_id("emx", sym)
                             try:
-                                em_fill = adapter.place_market_order(sym, "SELL", floored_qty, em_cid)
-                                em_fee_usdt = (
-                                    em_fill.fee
-                                    if em_fill.fee_currency.upper() == quote
-                                    else em_fill.fee * em_fill.avg_price
+                                emergency_fill = adapter.place_market_order(
+                                    sym, "SELL", floored_qty, emergency_client_order_id
                                 )
-                                em_pnl = (
-                                    (em_fill.filled_qty * em_fill.avg_price) - em_fee_usdt
+                                emergency_fee_usdt = (
+                                    emergency_fill.fee
+                                    if emergency_fill.fee_currency.upper() == quote
+                                    else emergency_fill.fee * emergency_fill.avg_price
+                                )
+                                emergency_pnl = (
+                                    (emergency_fill.filled_qty * emergency_fill.avg_price) - emergency_fee_usdt
                                 ) - ((fill.filled_qty * fill.avg_price) + entry_fee_usdt)
                                 store.append_position_event(
                                     sym,
@@ -528,23 +535,23 @@ def run_trading_cycle(
                                         event_type="EXIT_FLATTEN",
                                         strategy_name=strategy.name,
                                         exit_reason=f"SMART_ORDER_FAILED:{stop_err[:120]}",
-                                        qty=em_fill.filled_qty,
-                                        price=em_fill.avg_price,
-                                        fee_usdt=em_fee_usdt,
-                                        realized_pnl_usdt=em_pnl,
+                                        qty=emergency_fill.filled_qty,
+                                        price=emergency_fill.avg_price,
+                                        fee_usdt=emergency_fee_usdt,
+                                        realized_pnl_usdt=emergency_pnl,
                                         smart_order_id="",
-                                        client_order_id=em_cid,
+                                        client_order_id=emergency_client_order_id,
                                     ),
                                 )
                                 actions_log.append({"action": "SMART_ORDER_FAILED_FLATTEN", "symbol": sym})
                                 alerts.append(
                                     f"CRITICAL: {sym} STOP Smart Order failed ({stop_err}); emergency MARKET exit executed and bot HALTED_SOFT."
                                 )
-                            except Exception as em_exc:
-                                errors_log.append(f"Emergency MARKET sell failed for {sym}: {em_exc}")
+                            except Exception as emergency_exc:
+                                errors_log.append(f"Emergency MARKET sell failed for {sym}: {emergency_exc}")
                                 actions_log.append({"action": "SMART_ORDER_AND_EMERGENCY_SELL_FAILED", "symbol": sym})
                                 alerts.append(
-                                    f"CRITICAL: {sym} STOP Smart Order failed ({stop_err}) AND emergency MARKET exit failed ({em_exc}); MANUAL INTERVENTION REQUIRED."
+                                    f"CRITICAL: {sym} STOP Smart Order failed ({stop_err}) AND emergency MARKET exit failed ({emergency_exc}); MANUAL INTERVENTION REQUIRED."
                                 )
                             break
 
@@ -612,8 +619,12 @@ def run_trading_cycle(
                             f"PARTIAL_FILL_DUST {sym}: filled {floored_qty} (< minAmount {rules.min_amount}); no position opened."
                         )
 
-            if portfolio.consecutive_errors != 0:
-                portfolio = store.update_portfolio_state(portfolio.revision, consecutive_errors=0)
+            if free_usdt != recon.free_usdt or portfolio.consecutive_errors != 0:
+                portfolio = store.update_portfolio_state(
+                    portfolio.revision,
+                    free_usdt=free_usdt,
+                    consecutive_errors=0,
+                )
 
             open_count = sum(1 for p in positions.values() if p.status == "OPEN")
             hb_hour = config.telegram.daily_heartbeat_utc_hour
@@ -705,11 +716,12 @@ def execute_flatten(
     config: AgentConfig,
     adapter: ExchangeAdapter,
     store: FirestoreStore,
+    snapshot: CycleSnapshot | None = None,
 ) -> FlattenResult:
     """Emergency liquidation: cancel all Smart/limit orders, market-sell open positions, soft-halt."""
     watchlist = config.exchange.watchlist
     quote = config.exchange.quote_currency.upper()
-    snapshot = store.load_cycle_snapshot(watchlist)
+    active_snapshot = snapshot if snapshot is not None else store.load_cycle_snapshot(watchlist)
     market_rules = adapter.get_market_rules(watchlist)
 
     adapter.cancel_all_stop_orders(watchlist)
@@ -721,7 +733,7 @@ def execute_flatten(
 
     for sym in watchlist:
         rules = market_rules[sym]
-        pos = snapshot.positions[sym]
+        pos = active_snapshot.positions[sym]
         bal = balances.get(rules.base_asset.upper())
         avail_qty = floor_to_scale(bal.total if bal else Decimal("0"), rules.quantity_scale)
         book = adapter.get_orderbook_top(sym)
@@ -797,7 +809,7 @@ def execute_flatten(
                 ),
             )
 
-    runtime = snapshot.runtime
+    runtime = active_snapshot.runtime
     if not runtime.halted or runtime.halt_reason != "OPERATOR_FLATTEN":
         store.update_runtime_config(
             runtime.revision,

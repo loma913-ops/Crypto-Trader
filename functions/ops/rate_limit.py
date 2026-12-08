@@ -37,6 +37,19 @@ def parse_retry_after(
         return None
 
 
+def compute_backoff_delay(
+    attempt: int,
+    retry_backoff_seconds: float,
+    max_retry_delay_seconds: float,
+    *,
+    retry_after_seconds: float | None = None,
+) -> float:
+    """Compute capped exponential retry delay, respecting Retry-After when present."""
+    backoff = retry_backoff_seconds * (2**attempt)
+    candidate = max(backoff, retry_after_seconds) if retry_after_seconds is not None else backoff
+    return min(max_retry_delay_seconds, max(0.0, candidate))
+
+
 class TokenBucketRateLimiter:
     """Proactive token-bucket limiter with server-driven cooldown support."""
 

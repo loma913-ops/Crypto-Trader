@@ -1,6 +1,6 @@
 # Autonomous Spot Crypto Trading Agent
 
-A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Python 3.14 on Cloud Run functions 2nd gen) executing pluggable 4-hour trend-following strategies on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
+A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable 4-hour trend-following strategies on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ flowchart TD
     CS["Cloud Scheduler (4h UTC Cron)"] --> LOOP["functions/main.py: trading_cycle"]
     TG_USER["Operator (Telegram App)"] -->|"Webhook + Secret Token"| TG_FN["functions/main.py: telegram_webhook"]
 
-    subgraph CORE["Cloud Run Functions 2nd Gen (Python 3.14, europe-west4)"]
+    subgraph CORE["Cloud Run Functions 2nd Gen (python313, europe-west4)"]
         LOOP --> RECON["core/reconciler.py (Balances, Cashflows, Stops, Dust)"]
         RECON --> EXEC["core/executor.py (Strategy-Agnostic Orchestrator)"]
         EXEC --> STRAT["core/strategies/ (supertrend_rsi + Risk Engine)"]
@@ -77,7 +77,8 @@ Crypto-Trader/
 │   │   ├── news_fetcher.py             # Keyless RSS/Atom aggregator via defusedxml & rate limiting
 │   │   └── veto_gate.py                # Fail-closed Gemini Developer API veto gate (google-genai)
 │   └── ops/
-│       ├── rate_limit.py               # TokenBucketRateLimiter & Retry-After parser
+│       ├── clock.py                    # Shared UTC clock and midnight boundary helpers
+│       ├── rate_limit.py               # TokenBucketRateLimiter, backoff helper & Retry-After parser
 │       ├── secrets.py                  # Fail-fast OPS_SECRETS & EXCHANGE_SECRETS JSON loader
 │       ├── store.py                    # Transactional Firestore store (native UTC Timestamps, revisions)
 │       └── telegram.py                 # Rate-limited Telegram client & authenticated webhook router

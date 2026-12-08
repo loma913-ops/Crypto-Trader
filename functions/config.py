@@ -9,16 +9,20 @@ import os
 from pathlib import Path
 import tomllib
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 VALID_ICHIMOKU_EXIT_MODES = frozenset({"kijun_cross", "kumo_break", "tk_cross"})
-VALID_STRATEGIES = frozenset({
+REGISTERED_STRATEGIES: tuple[str, ...] = (
     "donchian_ema",
     "ichimoku",
     "keltner_breakout",
     "supertrend_rsi",
     "dual_ema_adx",
-})
+)
+VALID_STRATEGIES = frozenset(REGISTERED_STRATEGIES)
+VALID_FIREBASE_MEMORY_MB = frozenset({128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768})
+VALID_POLONIEX_ORDERBOOK_LIMITS = frozenset({5, 10, 20, 50, 100, 150})
 
 
 class ConfigError(ValueError):
@@ -47,6 +51,7 @@ class ExchangeConfig:
     private_rate_limit_burst: int
     fee_estimate_pct: Decimal
     wallet_sync_lookback_seconds: int
+    orderbook_depth_limit: int
 
 
 @dataclass(frozen=True)
@@ -160,6 +165,7 @@ class ExecutionConfig:
     smart_order_retries: int
     lock_ttl_seconds: int
     confirm_nonce_ttl_seconds: int
+    smart_order_retry_delay_seconds: float
 
 
 @dataclass(frozen=True)
@@ -180,6 +186,9 @@ class BacktestConfig:
     sensitivity_atr_multipliers: tuple[Decimal, ...]
     sensitivity_cooldown_bars: tuple[int, ...]
     canary_test_capitals_usdt: tuple[Decimal, ...]
+    no_loss_profit_factor_cap: Decimal
+    sensitivity_top_n: int
+    min_viable_canary_trades: int
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,7 @@ class ComparisonConfig:
     weight_profit_factor: Decimal
     weight_oos_avg_return: Decimal
     weight_oos_positive_ratio: Decimal
+    profit_factor_cap: Decimal
     ichimoku_presets: tuple[IchimokuPresetConfig, ...]
 
 
@@ -269,6 +279,10 @@ class OptimizerConfig:
     max_train_drawdown_pct: Decimal
     min_neighbor_profitable_ratio: Decimal
     top_candidates_to_show: int
+    calmar_score_min: Decimal
+    calmar_score_max: Decimal
+    profit_factor_score_max: Decimal
+    caution_max_holdout_drawdown_pct: Decimal
     donchian_ema: DonchianGridConfig
     keltner_breakout: KeltnerGridConfig
     supertrend_rsi: SupertrendRsiGridConfig
@@ -336,6 +350,7 @@ class NewsConfig:
     min_successful_feeds: int
     rate_limit_requests_per_second: float
     rate_limit_burst: int
+    rate_limit_429_cooldown_seconds: float
     global_keywords: tuple[str, ...]
     asset_keywords: dict[str, tuple[str, ...]]
     feeds: tuple[NewsFeedConfig, ...]
@@ -356,6 +371,7 @@ class TelegramConfig:
     max_webhook_payload_bytes: int
     daily_heartbeat_utc_hour: int
     llm_history_limit: int
+    llm_stats_sample_limit: int
 
 
 @dataclass(frozen=True)
@@ -513,6 +529,8 @@ def _req_decimal_list(
     *,
     gt: Decimal | None = Decimal("0"),
     ge: Decimal | None = None,
+    lt: Decimal | None = None,
+    le: Decimal | None = None,
 ) -> tuple[Decimal, ...]:
     val = _require_key(table, section, key)
     if not isinstance(val, list) or not val:
@@ -524,8 +542,23 @@ def _req_decimal_list(
             raise ConfigError(f"Config key {section}.{key}[{idx}] must be > {gt}, got {dec}")
         if ge is not None and not (dec >= ge):
             raise ConfigError(f"Config key {section}.{key}[{idx}] must be >= {ge}, got {dec}")
+        if lt is not None and not (dec < lt):
+            raise ConfigError(f"Config key {section}.{key}[{idx}] must be < {lt}, got {dec}")
+        if le is not None and not (dec <= le):
+            raise ConfigError(f"Config key {section}.{key}[{idx}] must be <= {le}, got {dec}")
         items.append(dec)
     return tuple(items)
+
+
+def _check_unique(items: tuple[str, ...], label: str) -> None:
+    if len(set(items)) != len(items):
+        seen: set[str] = set()
+        dups: list[str] = []
+        for item in items:
+            if item in seen and item not in dups:
+                dups.append(item)
+            seen.add(item)
+        raise ConfigError(f"Duplicate entries in {label}: {dups}")
 
 
 def _req_bool_list(table: dict[str, Any], section: str, key: str) -> tuple[bool, ...]:
@@ -610,6 +643,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
 
     quote_currency = _req_str(ex_tbl, "exchange", "quote_currency")
     watchlist = _req_str_list(ex_tbl, "exchange", "watchlist")
+    _check_unique(watchlist, "exchange.watchlist")
     expected_suffix = f"_{quote_currency}"
     for symbol in watchlist:
         if not symbol.endswith(expected_suffix):
@@ -617,17 +651,31 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 f"Watchlist symbol {symbol!r} must end with {expected_suffix!r}"
             )
 
+    ex_retry_backoff = _req_float(ex_tbl, "exchange", "retry_backoff_seconds", min_val=0.0)
+    ex_max_retry_delay = _req_float(ex_tbl, "exchange", "max_retry_delay_seconds", min_val=0.0)
+    if ex_max_retry_delay < ex_retry_backoff:
+        raise ConfigError(
+            f"exchange.max_retry_delay_seconds ({ex_max_retry_delay}) must be >= "
+            f"exchange.retry_backoff_seconds ({ex_retry_backoff})"
+        )
+    orderbook_depth_limit = _req_int(ex_tbl, "exchange", "orderbook_depth_limit", min_val=5, max_val=150)
+    if orderbook_depth_limit not in VALID_POLONIEX_ORDERBOOK_LIMITS:
+        raise ConfigError(
+            f"exchange.orderbook_depth_limit must be one of {sorted(VALID_POLONIEX_ORDERBOOK_LIMITS)}, "
+            f"got {orderbook_depth_limit}"
+        )
+
     exchange = ExchangeConfig(
         name=_req_str(ex_tbl, "exchange", "name"),
-        base_url=_req_str(ex_tbl, "exchange", "base_url").rstrip("/"),
+        base_url=_req_url(ex_tbl, "exchange", "base_url").rstrip("/"),
         quote_currency=quote_currency,
         watchlist=watchlist,
         candle_interval=_req_str(ex_tbl, "exchange", "candle_interval"),
         candle_interval_seconds=_req_int(ex_tbl, "exchange", "candle_interval_seconds", min_val=60),
         request_timeout_seconds=_req_int(ex_tbl, "exchange", "request_timeout_seconds", min_val=1),
         max_retries=_req_int(ex_tbl, "exchange", "max_retries", min_val=0),
-        retry_backoff_seconds=_req_float(ex_tbl, "exchange", "retry_backoff_seconds", min_val=0.0),
-        max_retry_delay_seconds=_req_float(ex_tbl, "exchange", "max_retry_delay_seconds", min_val=0.0),
+        retry_backoff_seconds=ex_retry_backoff,
+        max_retry_delay_seconds=ex_max_retry_delay,
         rate_limit_requests_per_second=_req_float(
             ex_tbl, "exchange", "rate_limit_requests_per_second", min_val=0.001
         ),
@@ -644,6 +692,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         wallet_sync_lookback_seconds=_req_int(
             ex_tbl, "exchange", "wallet_sync_lookback_seconds", min_val=0, max_val=86400
         ),
+        orderbook_depth_limit=orderbook_depth_limit,
     )
 
     active_strategy = _req_str(st_tbl, "strategy", "active_strategy")
@@ -662,14 +711,21 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         reentry_cooldown_bars=_req_int(st_common_tbl, "strategy.common", "reentry_cooldown_bars", min_val=0),
     )
 
+    donchian_entry_lookback = _req_int(
+        st_donchian_tbl, "strategy.donchian_ema", "donchian_entry_lookback", min_val=2
+    )
+    donchian_exit_lookback = _req_int(
+        st_donchian_tbl, "strategy.donchian_ema", "donchian_exit_lookback", min_val=2
+    )
+    if donchian_exit_lookback >= donchian_entry_lookback:
+        raise ConfigError(
+            f"strategy.donchian_ema: require donchian_exit_lookback < donchian_entry_lookback, "
+            f"got {donchian_exit_lookback} >= {donchian_entry_lookback}"
+        )
     donchian_ema = DonchianEmaConfig(
         ema_period=_req_int(st_donchian_tbl, "strategy.donchian_ema", "ema_period", min_val=2),
-        donchian_entry_lookback=_req_int(
-            st_donchian_tbl, "strategy.donchian_ema", "donchian_entry_lookback", min_val=2
-        ),
-        donchian_exit_lookback=_req_int(
-            st_donchian_tbl, "strategy.donchian_ema", "donchian_exit_lookback", min_val=2
-        ),
+        donchian_entry_lookback=donchian_entry_lookback,
+        donchian_exit_lookback=donchian_exit_lookback,
     )
 
     ichimoku = _parse_ichimoku_config(st_ichimoku_tbl, "strategy.ichimoku")
@@ -749,18 +805,26 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         smart_order_retries=_req_int(exec_tbl, "execution", "smart_order_retries", min_val=0),
         lock_ttl_seconds=_req_int(exec_tbl, "execution", "lock_ttl_seconds", min_val=30),
         confirm_nonce_ttl_seconds=_req_int(exec_tbl, "execution", "confirm_nonce_ttl_seconds", min_val=10),
+        smart_order_retry_delay_seconds=_req_float(
+            exec_tbl, "execution", "smart_order_retry_delay_seconds", min_val=0.0, max_val=30.0
+        ),
     )
 
-    valid_memory_mb = {128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768}
     memory_mb = _req_int(fb_tbl, "firebase", "memory_mb", min_val=128)
-    if memory_mb not in valid_memory_mb:
+    if memory_mb not in VALID_FIREBASE_MEMORY_MB:
         raise ConfigError(
-            f"firebase.memory_mb must be one of {sorted(valid_memory_mb)}, got {memory_mb}"
+            f"firebase.memory_mb must be one of {sorted(VALID_FIREBASE_MEMORY_MB)}, got {memory_mb}"
         )
+    schedule_timezone = _req_str(fb_tbl, "firebase", "schedule_timezone")
+    try:
+        ZoneInfo(schedule_timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError(f"Invalid firebase.schedule_timezone {schedule_timezone!r}: {exc}") from exc
+
     firebase = FirebaseConfig(
         region=_req_str(fb_tbl, "firebase", "region"),
         schedule_cron=_req_str(fb_tbl, "firebase", "schedule_cron"),
-        schedule_timezone=_req_str(fb_tbl, "firebase", "schedule_timezone"),
+        schedule_timezone=schedule_timezone,
         max_instances=_req_int(fb_tbl, "firebase", "max_instances", min_val=1, max_val=10),
         cycle_timeout_seconds=_req_int(fb_tbl, "firebase", "cycle_timeout_seconds", min_val=30, max_val=3600),
         webhook_timeout_seconds=_req_int(fb_tbl, "firebase", "webhook_timeout_seconds", min_val=5, max_val=540),
@@ -775,6 +839,16 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         slippage_pct=_req_decimal(paper_tbl, "paper", "slippage_pct", ge=Decimal("0"), lt=Decimal("0.1")),
     )
 
+    llm_retry_backoff = _req_float(llm_tbl, "llm", "retry_backoff_seconds", min_val=0.0)
+    llm_max_retry_delay = _req_float(llm_tbl, "llm", "max_retry_delay_seconds", min_val=0.0)
+    if llm_max_retry_delay < llm_retry_backoff:
+        raise ConfigError(
+            f"llm.max_retry_delay_seconds ({llm_max_retry_delay}) must be >= "
+            f"llm.retry_backoff_seconds ({llm_retry_backoff})"
+        )
+    allowed_risk_flags = _req_str_list(llm_tbl, "llm", "allowed_risk_flags")
+    _check_unique(allowed_risk_flags, "llm.allowed_risk_flags")
+
     llm = LlmConfig(
         model_id=_req_str(llm_tbl, "llm", "model_id"),
         temperature=_req_float(llm_tbl, "llm", "temperature", min_val=0.0, max_val=2.0),
@@ -785,10 +859,10 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         rate_limit_burst=_req_int(llm_tbl, "llm", "rate_limit_burst", min_val=1),
         max_retries=_req_int(llm_tbl, "llm", "max_retries", min_val=0, max_val=5),
-        retry_backoff_seconds=_req_float(llm_tbl, "llm", "retry_backoff_seconds", min_val=0.0),
-        max_retry_delay_seconds=_req_float(llm_tbl, "llm", "max_retry_delay_seconds", min_val=0.0),
+        retry_backoff_seconds=llm_retry_backoff,
+        max_retry_delay_seconds=llm_max_retry_delay,
         max_rationale_chars=_req_int(llm_tbl, "llm", "max_rationale_chars", min_val=50, max_val=2000),
-        allowed_risk_flags=_req_str_list(llm_tbl, "llm", "allowed_risk_flags"),
+        allowed_risk_flags=allowed_risk_flags,
     )
 
     news_kw_tbl = _require_section(news_tbl, "asset_keywords")
@@ -826,17 +900,35 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             news_tbl, "news", "rate_limit_requests_per_second", min_val=0.001
         ),
         rate_limit_burst=_req_int(news_tbl, "news", "rate_limit_burst", min_val=1),
+        rate_limit_429_cooldown_seconds=_req_float(
+            news_tbl, "news", "rate_limit_429_cooldown_seconds", min_val=0.1, max_val=120.0
+        ),
         global_keywords=_req_str_list(news_tbl, "news", "global_keywords"),
         asset_keywords=asset_keywords,
         feeds=tuple(feeds),
     )
 
+    tg_retry_backoff = _req_float(tg_tbl, "telegram", "retry_backoff_seconds", min_val=0.0)
+    tg_max_retry_delay = _req_float(tg_tbl, "telegram", "max_retry_delay_seconds", min_val=0.0)
+    if tg_max_retry_delay < tg_retry_backoff:
+        raise ConfigError(
+            f"telegram.max_retry_delay_seconds ({tg_max_retry_delay}) must be >= "
+            f"telegram.retry_backoff_seconds ({tg_retry_backoff})"
+        )
+    llm_history_limit = _req_int(tg_tbl, "telegram", "llm_history_limit", min_val=1, max_val=20)
+    llm_stats_sample_limit = _req_int(tg_tbl, "telegram", "llm_stats_sample_limit", min_val=1, max_val=500)
+    if llm_stats_sample_limit < llm_history_limit:
+        raise ConfigError(
+            f"telegram.llm_stats_sample_limit ({llm_stats_sample_limit}) must be >= "
+            f"telegram.llm_history_limit ({llm_history_limit})"
+        )
+
     telegram = TelegramConfig(
         api_base_url=_req_url(tg_tbl, "telegram", "api_base_url").rstrip("/"),
         request_timeout_seconds=_req_int(tg_tbl, "telegram", "request_timeout_seconds", min_val=1, max_val=60),
         max_retries=_req_int(tg_tbl, "telegram", "max_retries", min_val=0, max_val=5),
-        retry_backoff_seconds=_req_float(tg_tbl, "telegram", "retry_backoff_seconds", min_val=0.0),
-        max_retry_delay_seconds=_req_float(tg_tbl, "telegram", "max_retry_delay_seconds", min_val=0.0),
+        retry_backoff_seconds=tg_retry_backoff,
+        max_retry_delay_seconds=tg_max_retry_delay,
         rate_limit_requests_per_second=_req_float(
             tg_tbl, "telegram", "rate_limit_requests_per_second", min_val=0.001
         ),
@@ -848,7 +940,8 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         daily_heartbeat_utc_hour=_req_int(
             tg_tbl, "telegram", "daily_heartbeat_utc_hour", min_val=-1, max_val=23
         ),
-        llm_history_limit=_req_int(tg_tbl, "telegram", "llm_history_limit", min_val=1, max_val=20),
+        llm_history_limit=llm_history_limit,
+        llm_stats_sample_limit=llm_stats_sample_limit,
     )
 
     backtest = BacktestConfig(
@@ -866,9 +959,15 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         sensitivity_atr_multipliers=_req_decimal_list(bt_tbl, "backtest", "sensitivity_atr_multipliers", gt=Decimal("0")),
         sensitivity_cooldown_bars=_req_int_list(bt_tbl, "backtest", "sensitivity_cooldown_bars", min_val=0),
         canary_test_capitals_usdt=_req_decimal_list(bt_tbl, "backtest", "canary_test_capitals_usdt", gt=Decimal("0")),
+        no_loss_profit_factor_cap=_req_decimal(
+            bt_tbl, "backtest", "no_loss_profit_factor_cap", gt=Decimal("0")
+        ),
+        sensitivity_top_n=_req_int(bt_tbl, "backtest", "sensitivity_top_n", min_val=1, max_val=50),
+        min_viable_canary_trades=_req_int(bt_tbl, "backtest", "min_viable_canary_trades", min_val=1),
     )
 
     cmp_strategies = _req_str_list(cmp_tbl, "comparison", "strategies")
+    _check_unique(cmp_strategies, "comparison.strategies")
     for strat_name in cmp_strategies:
         if strat_name not in VALID_STRATEGIES:
             raise ConfigError(
@@ -912,10 +1011,12 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         weight_profit_factor=w_pf,
         weight_oos_avg_return=w_oos_r,
         weight_oos_positive_ratio=w_oos_p,
+        profit_factor_cap=_req_decimal(cmp_tbl, "comparison", "profit_factor_cap", gt=Decimal("0")),
         ichimoku_presets=tuple(presets),
     )
 
     opt_strategies = _req_str_list(opt_tbl, "optimizer", "strategies")
+    _check_unique(opt_strategies, "optimizer.strategies")
     for strat_name in opt_strategies:
         if strat_name not in VALID_STRATEGIES:
             raise ConfigError(
@@ -936,19 +1037,19 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         if not isinstance(ps_tbl, dict):
             raise ConfigError(f"optimizer.ichimoku.period_sets[{idx}] must be a table")
         ps_sec = f"optimizer.ichimoku.period_sets[{idx}]"
-        t_p = _req_int(ps_tbl, ps_sec, "tenkan_period", min_val=2)
-        k_p = _req_int(ps_tbl, ps_sec, "kijun_period", min_val=2)
-        b_p = _req_int(ps_tbl, ps_sec, "senkou_b_period", min_val=2)
-        d_p = _req_int(ps_tbl, ps_sec, "displacement", min_val=1)
-        if not (t_p < k_p <= b_p):
+        tenkan_period = _req_int(ps_tbl, ps_sec, "tenkan_period", min_val=2)
+        kijun_period = _req_int(ps_tbl, ps_sec, "kijun_period", min_val=2)
+        senkou_b_period = _req_int(ps_tbl, ps_sec, "senkou_b_period", min_val=2)
+        displacement = _req_int(ps_tbl, ps_sec, "displacement", min_val=1)
+        if not (tenkan_period < kijun_period <= senkou_b_period):
             raise ConfigError(f"{ps_sec}: require tenkan < kijun <= senkou_b")
         ich_period_sets.append(
             IchimokuPeriodSet(
                 label=_req_str(ps_tbl, ps_sec, "label"),
-                tenkan_period=t_p,
-                kijun_period=k_p,
-                senkou_b_period=b_p,
-                displacement=d_p,
+                tenkan_period=tenkan_period,
+                kijun_period=kijun_period,
+                senkou_b_period=senkou_b_period,
+                displacement=displacement,
             )
         )
     ich_exit_modes = _req_str_list(opt_ich_tbl, "optimizer.ichimoku", "exit_modes")
@@ -957,6 +1058,39 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             raise ConfigError(
                 f"optimizer.ichimoku.exit_modes contains invalid mode {mode!r}"
             )
+
+    calmar_score_min = _req_decimal(opt_tbl, "optimizer", "calmar_score_min")
+    calmar_score_max = _req_decimal(opt_tbl, "optimizer", "calmar_score_max")
+    if calmar_score_min >= calmar_score_max:
+        raise ConfigError(
+            f"optimizer: require calmar_score_min < calmar_score_max, "
+            f"got {calmar_score_min} >= {calmar_score_max}"
+        )
+
+    opt_don_entries = _req_int_list(opt_don_tbl, "optimizer.donchian_ema", "entry_lookbacks", min_val=2)
+    opt_don_exits = _req_int_list(opt_don_tbl, "optimizer.donchian_ema", "exit_lookbacks", min_val=2)
+    if not any(ext < ent for ent in opt_don_entries for ext in opt_don_exits):
+        raise ConfigError(
+            "optimizer.donchian_ema: require at least one exit_lookback < entry_lookback pair"
+        )
+
+    opt_rsi_mins = _req_decimal_list(
+        opt_st_tbl, "optimizer.supertrend_rsi", "rsi_mins", gt=None, ge=Decimal("0"), lt=Decimal("100")
+    )
+    opt_rsi_maxs = _req_decimal_list(
+        opt_st_tbl, "optimizer.supertrend_rsi", "rsi_maxs", gt=Decimal("0"), le=Decimal("100")
+    )
+    if not any(r_min < r_max for r_min in opt_rsi_mins for r_max in opt_rsi_maxs):
+        raise ConfigError(
+            "optimizer.supertrend_rsi: require at least one rsi_min < rsi_max pair"
+        )
+
+    opt_fast_emas = _req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "fast_ema_periods", min_val=2)
+    opt_slow_emas = _req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "slow_ema_periods", min_val=2)
+    if not any(fast < slow for fast in opt_fast_emas for slow in opt_slow_emas):
+        raise ConfigError(
+            "optimizer.dual_ema_adx: require at least one fast_ema_period < slow_ema_period pair"
+        )
 
     optimizer = OptimizerConfig(
         strategies=opt_strategies,
@@ -970,10 +1104,16 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             opt_tbl, "optimizer", "min_neighbor_profitable_ratio", ge=Decimal("0"), le=Decimal("1")
         ),
         top_candidates_to_show=_req_int(opt_tbl, "optimizer", "top_candidates_to_show", min_val=1, max_val=10),
+        calmar_score_min=calmar_score_min,
+        calmar_score_max=calmar_score_max,
+        profit_factor_score_max=_req_decimal(opt_tbl, "optimizer", "profit_factor_score_max", gt=Decimal("1")),
+        caution_max_holdout_drawdown_pct=_req_decimal(
+            opt_tbl, "optimizer", "caution_max_holdout_drawdown_pct", gt=Decimal("0"), le=Decimal("100")
+        ),
         donchian_ema=DonchianGridConfig(
             ema_periods=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "ema_periods", min_val=2),
-            entry_lookbacks=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "entry_lookbacks", min_val=2),
-            exit_lookbacks=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "exit_lookbacks", min_val=2),
+            entry_lookbacks=opt_don_entries,
+            exit_lookbacks=opt_don_exits,
         ),
         keltner_breakout=KeltnerGridConfig(
             trend_ema_periods=_req_int_list(opt_kel_tbl, "optimizer.keltner_breakout", "trend_ema_periods", min_val=2),
@@ -991,15 +1131,15 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             st_multipliers=_req_decimal_list(
                 opt_st_tbl, "optimizer.supertrend_rsi", "st_multipliers", gt=Decimal("0")
             ),
-            rsi_mins=_req_decimal_list(opt_st_tbl, "optimizer.supertrend_rsi", "rsi_mins", gt=Decimal("0")),
-            rsi_maxs=_req_decimal_list(opt_st_tbl, "optimizer.supertrend_rsi", "rsi_maxs", gt=Decimal("0")),
+            rsi_mins=opt_rsi_mins,
+            rsi_maxs=opt_rsi_maxs,
         ),
         dual_ema_adx=DualEmaAdxGridConfig(
             trend_ema_periods=_req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "trend_ema_periods", min_val=2),
-            fast_ema_periods=_req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "fast_ema_periods", min_val=2),
-            slow_ema_periods=_req_int_list(opt_de_tbl, "optimizer.dual_ema_adx", "slow_ema_periods", min_val=2),
+            fast_ema_periods=opt_fast_emas,
+            slow_ema_periods=opt_slow_emas,
             adx_thresholds=_req_decimal_list(
-                opt_de_tbl, "optimizer.dual_ema_adx", "adx_thresholds", gt=Decimal("0")
+                opt_de_tbl, "optimizer.dual_ema_adx", "adx_thresholds", gt=Decimal("0"), lt=Decimal("100")
             ),
         ),
         ichimoku=IchimokuGridConfig(

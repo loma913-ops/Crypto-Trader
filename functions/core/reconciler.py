@@ -8,9 +8,10 @@ from decimal import Decimal
 from typing import Callable
 import uuid
 
-from adapters.base import Candle, ExchangeAdapter, MarketRules, StopOrder
+from adapters.base import Candle, ExchangeAdapter, MarketRules, StopOrder, split_symbol
 from config import AgentConfig
 from core.risk import CircuitBreakerStatus, evaluate_circuit_breakers
+from ops.clock import midnight_utc, utc_now
 from ops.store import (
     CashflowDoc,
     CycleSnapshot,
@@ -20,22 +21,6 @@ from ops.store import (
     PositionEventDoc,
     RuntimeConfigDoc,
 )
-
-
-def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
-
-
-def _midnight_utc(dt: datetime) -> datetime:
-    utc_dt = dt.astimezone(timezone.utc)
-    return datetime(utc_dt.year, utc_dt.month, utc_dt.day, 0, 0, 0, tzinfo=timezone.utc)
-
-
-def _base_asset(symbol: str, quote_currency: str) -> str:
-    suffix = f"_{quote_currency}"
-    if symbol.endswith(suffix):
-        return symbol[: -len(suffix)]
-    return symbol.split("_", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -66,7 +51,7 @@ def reconcile_state(
     snapshot: CycleSnapshot,
     candles_by_symbol: dict[str, list[Candle]],
     market_rules: dict[str, MarketRules],
-    now_fn: Callable[[], datetime] = _utc_now,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> ReconciliationResult:
     """Reconcile exchange balances, wallet activity, off-cycle stops, dust, and circuit breakers."""
     now = now_fn()
@@ -115,7 +100,7 @@ def reconcile_state(
         end_ms = int(now.timestamp() * 1000)
         activities = adapter.get_wallet_activity(start_ms, end_ms)
         net_cashflow_usdt = Decimal("0")
-        allowed_assets = {quote, *(_base_asset(s, quote) for s in config.exchange.watchlist)}
+        allowed_assets = {quote, *(split_symbol(s, quote)[0] for s in config.exchange.watchlist)}
 
         for act in activities:
             if act.status.upper() != "COMPLETED":
@@ -188,11 +173,13 @@ def reconcile_state(
         if pos.status != "OPEN":
             continue
         rules = market_rules.get(sym)
-        base_code = rules.base_asset.upper() if rules else _base_asset(sym, quote)
+        if rules is None:
+            raise ValueError(f"Missing MarketRules for symbol {sym!r} during reconciliation")
+        base_code = rules.base_asset.upper()
         bal = balances.get(base_code)
         bal_total = bal.total if bal else Decimal("0")
         mark_price = latest_price_by_sym.get(sym, pos.entry_price)
-        min_amt = rules.min_amount if rules else Decimal("1")
+        min_amt = rules.min_amount
 
         stop_info: StopOrder | None = virtual_triggered_by_id.get(pos.smart_order_id)
         if stop_info is None and pos.smart_order_id:
@@ -275,22 +262,30 @@ def reconcile_state(
 
     for sym in config.exchange.watchlist:
         rules = market_rules.get(sym)
-        base_code = rules.base_asset.upper() if rules else _base_asset(sym, quote)
+        if rules is None:
+            raise ValueError(f"Missing MarketRules for symbol {sym!r} during reconciliation")
+        base_code = rules.base_asset.upper()
         bal = balances.get(base_code)
         bal_total = bal.total if bal else Decimal("0")
-        mark_price = latest_price_by_sym.get(sym, Decimal("0"))
+        mark_price = latest_price_by_sym.get(sym)
+        if mark_price is None:
+            if bal_total > Decimal("0"):
+                alerts.append(
+                    f"Unable to value non-zero balance for {sym} ({bal_total} {base_code}): no closed candle price available."
+                )
+            continue
         notional = bal_total * mark_price
         equity_usdt += notional
 
         pos = positions.get(sym)
-        min_amt = rules.min_amount if rules else Decimal("1")
+        min_amt = rules.min_amount
         if pos is not None and pos.status == "FLAT" and notional >= min_amt:
             mismatch_symbols.append(sym)
 
     # 5. Reset daily baseline on UTC day boundary (after cashflow adjustment) and update HWM.
     if now.date() > daily_baseline_at.astimezone(timezone.utc).date():
         daily_baseline_usdt = equity_usdt
-        daily_baseline_at = _midnight_utc(now)
+        daily_baseline_at = midnight_utc(now)
 
     if equity_usdt > hwm_usdt:
         hwm_usdt = equity_usdt

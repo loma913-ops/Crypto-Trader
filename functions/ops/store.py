@@ -9,6 +9,8 @@ from typing import Any, Callable, Sequence
 
 from firebase_admin import firestore
 
+from ops.clock import midnight_utc, utc_now
+
 
 VALID_MODES = frozenset({"SHADOW", "CANARY", "LIVE"})
 VALID_HALT_TYPES = frozenset({"NONE", "FINANCIAL", "OPERATIONAL"})
@@ -33,14 +35,8 @@ class LockAcquisitionError(StoreError):
     """Raised when an active non-expired execution lease lock is already held."""
 
 
-def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
-
-
-def _to_utc_dt(value: Any, field_name: str, *, allow_none: bool = False) -> datetime | None:
+def _req_utc_dt(value: Any, field_name: str) -> datetime:
     if value is None:
-        if allow_none:
-            return None
         raise StoreError(f"Missing required UTC timestamp field: {field_name}")
     if not isinstance(value, datetime):
         raise StoreError(f"Field {field_name} must be a native Timestamp/datetime, got {type(value).__name__}")
@@ -49,10 +45,14 @@ def _to_utc_dt(value: Any, field_name: str, *, allow_none: bool = False) -> date
     return value.astimezone(timezone.utc)
 
 
-def _to_decimal(value: Any, field_name: str, *, allow_none: bool = False) -> Decimal | None:
+def _opt_utc_dt(value: Any, field_name: str) -> datetime | None:
     if value is None:
-        if allow_none:
-            return None
+        return None
+    return _req_utc_dt(value, field_name)
+
+
+def _req_decimal(value: Any, field_name: str) -> Decimal:
+    if value is None:
         raise StoreError(f"Missing required Decimal field: {field_name}")
     if isinstance(value, bool):
         raise StoreError(f"Field {field_name} cannot be bool")
@@ -63,6 +63,12 @@ def _to_decimal(value: Any, field_name: str, *, allow_none: bool = False) -> Dec
     if not dec.is_finite():
         raise StoreError(f"Field {field_name} must be finite, got {value!r}")
     return dec
+
+
+def _opt_decimal(value: Any, field_name: str) -> Decimal | None:
+    if value is None:
+        return None
+    return _req_decimal(value, field_name)
 
 
 def _to_int(value: Any, field_name: str) -> int:
@@ -266,7 +272,7 @@ class FirestoreStore:
         self,
         db_client: Any,
         *,
-        now_fn: Callable[[], datetime] = _utc_now,
+        now_fn: Callable[[], datetime] = utc_now,
         server_timestamp: Any = firestore.SERVER_TIMESTAMP,
     ) -> None:
         self._db = db_client
@@ -307,13 +313,12 @@ class FirestoreStore:
             halted=_to_bool(data.get("halted"), "config/runtime.halted"),
             halt_reason=_to_str(data.get("halt_reason", ""), "config/runtime.halt_reason"),
             halt_type=halt_type,
-            max_capital_override_usdt=_to_decimal(
+            max_capital_override_usdt=_opt_decimal(
                 data.get("max_capital_override_usdt"),
                 "config/runtime.max_capital_override_usdt",
-                allow_none=True,
             ),
             revision=_to_int(data.get("revision"), "config/runtime.revision"),
-            updated_at=_to_utc_dt(data.get("updatedAt"), "config/runtime.updatedAt", allow_none=True),
+            updated_at=_opt_utc_dt(data.get("updatedAt"), "config/runtime.updatedAt"),
         )
 
     @staticmethod
@@ -325,18 +330,18 @@ class FirestoreStore:
         if action not in VALID_CONFIRM_ACTIONS:
             raise StoreError(f"Invalid pending_confirm_action: {action!r}")
         return PortfolioStateDoc(
-            equity_usdt=_to_decimal(data.get("equity_usdt"), "state/portfolio.equity_usdt"),  # type: ignore[arg-type]
-            free_usdt=_to_decimal(data.get("free_usdt"), "state/portfolio.free_usdt"),  # type: ignore[arg-type]
-            hwm_usdt=_to_decimal(data.get("hwm_usdt"), "state/portfolio.hwm_usdt"),  # type: ignore[arg-type]
-            daily_baseline_usdt=_to_decimal(
+            equity_usdt=_req_decimal(data.get("equity_usdt"), "state/portfolio.equity_usdt"),
+            free_usdt=_req_decimal(data.get("free_usdt"), "state/portfolio.free_usdt"),
+            hwm_usdt=_req_decimal(data.get("hwm_usdt"), "state/portfolio.hwm_usdt"),
+            daily_baseline_usdt=_req_decimal(
                 data.get("daily_baseline_usdt"), "state/portfolio.daily_baseline_usdt"
-            ),  # type: ignore[arg-type]
-            daily_baseline_at=_to_utc_dt(
+            ),
+            daily_baseline_at=_req_utc_dt(
                 data.get("daily_baseline_at"), "state/portfolio.daily_baseline_at"
-            ),  # type: ignore[arg-type]
-            last_wallet_sync_at=_to_utc_dt(
+            ),
+            last_wallet_sync_at=_req_utc_dt(
                 data.get("last_wallet_sync_at"), "state/portfolio.last_wallet_sync_at"
-            ),  # type: ignore[arg-type]
+            ),
             consecutive_errors=_to_int(
                 data.get("consecutive_errors"), "state/portfolio.consecutive_errors"
             ),
@@ -344,22 +349,20 @@ class FirestoreStore:
             pending_confirm_nonce=_to_str(
                 data.get("pending_confirm_nonce", ""), "state/portfolio.pending_confirm_nonce"
             ),
-            pending_confirm_started_at=_to_utc_dt(
+            pending_confirm_started_at=_opt_utc_dt(
                 data.get("pending_confirm_started_at"),
                 "state/portfolio.pending_confirm_started_at",
-                allow_none=True,
             ),
             pending_confirm_duration_seconds=_to_int(
                 data.get("pending_confirm_duration_seconds", 0),
                 "state/portfolio.pending_confirm_duration_seconds",
             ),
-            pending_confirm_expires_at=_to_utc_dt(
+            pending_confirm_expires_at=_opt_utc_dt(
                 data.get("pending_confirm_expires_at"),
                 "state/portfolio.pending_confirm_expires_at",
-                allow_none=True,
             ),
             revision=_to_int(data.get("revision"), "state/portfolio.revision"),
-            updated_at=_to_utc_dt(data.get("updatedAt"), "state/portfolio.updatedAt", allow_none=True),
+            updated_at=_opt_utc_dt(data.get("updatedAt"), "state/portfolio.updatedAt"),
         )
 
     @staticmethod
@@ -389,24 +392,23 @@ class FirestoreStore:
             symbol=symbol,
             status=status,
             strategy_name=_to_str(data.get("strategy_name", ""), f"positions/{symbol}.strategy_name"),
-            qty=_to_decimal(data.get("qty", "0"), f"positions/{symbol}.qty"),  # type: ignore[arg-type]
-            entry_price=_to_decimal(data.get("entry_price", "0"), f"positions/{symbol}.entry_price"),  # type: ignore[arg-type]
-            entry_fee_usdt=_to_decimal(
+            qty=_req_decimal(data.get("qty", "0"), f"positions/{symbol}.qty"),
+            entry_price=_req_decimal(data.get("entry_price", "0"), f"positions/{symbol}.entry_price"),
+            entry_fee_usdt=_req_decimal(
                 data.get("entry_fee_usdt", "0"), f"positions/{symbol}.entry_fee_usdt"
-            ),  # type: ignore[arg-type]
-            entry_at=_to_utc_dt(data.get("entry_at"), f"positions/{symbol}.entry_at", allow_none=True),
+            ),
+            entry_at=_opt_utc_dt(data.get("entry_at"), f"positions/{symbol}.entry_at"),
             smart_order_id=_to_str(data.get("smart_order_id", ""), f"positions/{symbol}.smart_order_id"),
-            stop_price=_to_decimal(data.get("stop_price", "0"), f"positions/{symbol}.stop_price"),  # type: ignore[arg-type]
-            initial_stop_price=_to_decimal(
+            stop_price=_req_decimal(data.get("stop_price", "0"), f"positions/{symbol}.stop_price"),
+            initial_stop_price=_req_decimal(
                 data.get("initial_stop_price", "0"), f"positions/{symbol}.initial_stop_price"
-            ),  # type: ignore[arg-type]
-            cooldown_until_candle_at=_to_utc_dt(
+            ),
+            cooldown_until_candle_at=_opt_utc_dt(
                 data.get("cooldown_until_candle_at"),
                 f"positions/{symbol}.cooldown_until_candle_at",
-                allow_none=True,
             ),
             revision=_to_int(data.get("revision", 0), f"positions/{symbol}.revision"),
-            updated_at=_to_utc_dt(data.get("updatedAt"), f"positions/{symbol}.updatedAt", allow_none=True),
+            updated_at=_opt_utc_dt(data.get("updatedAt"), f"positions/{symbol}.updatedAt"),
         )
 
     @staticmethod
@@ -414,8 +416,8 @@ class FirestoreStore:
         raw_balances = data.get("balances")
         if not isinstance(raw_balances, dict):
             raise StoreError("paper_state/account.balances must be a map")
-        balances = {
-            str(asset): _to_decimal(amt, f"paper_state/account.balances.{asset}")  # type: ignore[misc]
+        balances: dict[str, Decimal] = {
+            str(asset): _req_decimal(amt, f"paper_state/account.balances.{asset}")
             for asset, amt in raw_balances.items()
         }
         raw_stops = data.get("stop_orders") or {}
@@ -433,22 +435,22 @@ class FirestoreStore:
                 client_order_id=_to_str(item.get("client_order_id"), f"stop_orders.{oid}.client_order_id"),
                 symbol=_to_str(item.get("symbol"), f"stop_orders.{oid}.symbol"),
                 side=_to_str(item.get("side"), f"stop_orders.{oid}.side"),
-                quantity=_to_decimal(item.get("quantity"), f"stop_orders.{oid}.quantity"),  # type: ignore[arg-type]
-                stop_price=_to_decimal(item.get("stop_price"), f"stop_orders.{oid}.stop_price"),  # type: ignore[arg-type]
+                quantity=_req_decimal(item.get("quantity"), f"stop_orders.{oid}.quantity"),
+                stop_price=_req_decimal(item.get("stop_price"), f"stop_orders.{oid}.stop_price"),
                 state=state,
-                created_at=_to_utc_dt(item.get("created_at"), f"stop_orders.{oid}.created_at"),  # type: ignore[arg-type]
-                fill_price=_to_decimal(
-                    item.get("fill_price"), f"stop_orders.{oid}.fill_price", allow_none=True
+                created_at=_req_utc_dt(item.get("created_at"), f"stop_orders.{oid}.created_at"),
+                fill_price=_opt_decimal(
+                    item.get("fill_price"), f"stop_orders.{oid}.fill_price"
                 ),
-                fee_usdt=_to_decimal(
-                    item.get("fee_usdt"), f"stop_orders.{oid}.fee_usdt", allow_none=True
+                fee_usdt=_opt_decimal(
+                    item.get("fee_usdt"), f"stop_orders.{oid}.fee_usdt"
                 ),
             )
         return PaperAccountDoc(
-            balances=balances,  # type: ignore[arg-type]
+            balances=balances,
             stop_orders=stops,
             revision=_to_int(data.get("revision"), "paper_state/account.revision"),
-            updated_at=_to_utc_dt(data.get("updatedAt"), "paper_state/account.updatedAt", allow_none=True),
+            updated_at=_opt_utc_dt(data.get("updatedAt"), "paper_state/account.updatedAt"),
         )
 
     def load_runtime_config(self) -> RuntimeConfigDoc:
@@ -459,6 +461,27 @@ class FirestoreStore:
                 "Firestore document config/runtime is missing. Run scripts/bootstrap_firestore.py first."
             )
         return self._parse_runtime(snap.to_dict() or {})
+
+    def load_runtime_and_portfolio(self) -> tuple[RuntimeConfigDoc, PortfolioStateDoc]:
+        """Fetch config/runtime and state/portfolio in a single batched read."""
+        snaps = list(self._db.get_all([self._runtime_ref(), self._portfolio_ref()]))
+        by_path = {snap.reference.path: snap for snap in snaps}
+
+        rt_snap = by_path.get(self._runtime_ref().path)
+        pf_snap = by_path.get(self._portfolio_ref().path)
+        if rt_snap is None or not rt_snap.exists:
+            raise MissingStateError(
+                "Firestore document config/runtime is missing. Run scripts/bootstrap_firestore.py first."
+            )
+        if pf_snap is None or not pf_snap.exists:
+            raise MissingStateError(
+                "Firestore document state/portfolio is missing. Run scripts/bootstrap_firestore.py first."
+            )
+
+        return (
+            self._parse_runtime(rt_snap.to_dict() or {}),
+            self._parse_portfolio(pf_snap.to_dict() or {}),
+        )
 
     def load_cycle_snapshot(self, symbols: Sequence[str]) -> CycleSnapshot:
         """Fetch config/runtime, state/portfolio, and positions/{symbol} in a single batched read."""
@@ -507,7 +530,7 @@ class FirestoreStore:
                 data = snap.to_dict() or {}
                 current_rev = _to_int(data.get("revision", 0), "state/lock.revision")
                 existing_holder = _to_str(data.get("holder_id", ""), "state/lock.holder_id")
-                expires_at = _to_utc_dt(data.get("expiresAt"), "state/lock.expiresAt", allow_none=True)
+                expires_at = _opt_utc_dt(data.get("expiresAt"), "state/lock.expiresAt")
                 if existing_holder and expires_at is not None and expires_at > now:
                     raise LockAcquisitionError(
                         f"Execution lock held by {existing_holder!r} until {expires_at.isoformat()}"
@@ -904,9 +927,13 @@ class FirestoreStore:
         self,
         *,
         recent_limit: int,
-        sample_limit: int = 50,
+        sample_limit: int,
     ) -> LlmStatsSummary:
         """Fetch bounded recent LLM decisions and compute veto/approve counts in one query."""
+        if recent_limit < 1:
+            raise ValueError(f"recent_limit must be >= 1, got {recent_limit}")
+        if sample_limit < 1:
+            raise ValueError(f"sample_limit must be >= 1, got {sample_limit}")
         limit = max(recent_limit, sample_limit)
         query = (
             self._db.collection("llm_decisions")
@@ -939,7 +966,7 @@ class FirestoreStore:
                     tokens_in=int(data.get("tokens_in", 0)),
                     tokens_out=int(data.get("tokens_out", 0)),
                     latency_ms=int(data.get("latency_ms", 0)),
-                    created_at=_to_utc_dt(data.get("createdAt"), "llm_decisions.createdAt", allow_none=True),
+                    created_at=_opt_utc_dt(data.get("createdAt"), "llm_decisions.createdAt"),
                 )
             )
         return LlmStatsSummary(
@@ -1018,7 +1045,7 @@ class FirestoreStore:
     ) -> dict[str, str]:
         """Explicit idempotent CLI bootstrap for SHADOW mode and initial portfolio state."""
         now = self._now_fn()
-        midnight_utc = datetime(now.year, now.month, now.day, 0, 0, 0, tzinfo=timezone.utc)
+        day_start_utc = midnight_utc(now)
         outcomes: dict[str, str] = {}
 
         def _seed_doc(ref: Any, label: str, payload: dict[str, Any]) -> None:
@@ -1051,7 +1078,7 @@ class FirestoreStore:
                 "free_usdt": str(initial_capital_usdt),
                 "hwm_usdt": str(initial_capital_usdt),
                 "daily_baseline_usdt": str(initial_capital_usdt),
-                "daily_baseline_at": midnight_utc,
+                "daily_baseline_at": day_start_utc,
                 "last_wallet_sync_at": now,
                 "consecutive_errors": 0,
                 "pending_confirm_action": "NONE",

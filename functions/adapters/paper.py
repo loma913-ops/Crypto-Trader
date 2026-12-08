@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal
-from typing import Any, Callable, Sequence
+from typing import Callable, Sequence
 import uuid
 
 from adapters.base import (
@@ -17,23 +17,18 @@ from adapters.base import (
     OrderFill,
     StopOrder,
     WalletActivity,
+    split_symbol,
 )
 from config import PaperConfig
+from ops.clock import utc_now
 from ops.store import FirestoreStore, PaperAccountDoc, PaperStopOrderRecord
 
 
-def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
-
-
-def _split_symbol(symbol: str, quote_currency: str) -> tuple[str, str]:
-    suffix = f"_{quote_currency}"
-    if symbol.endswith(suffix):
-        return symbol[: -len(suffix)], quote_currency
-    if "_" in symbol:
-        base, quote = symbol.split("_", 1)
-        return base, quote
-    raise ValueError(f"Cannot split symbol {symbol!r} into base and quote assets")
+def _validate_order_side(side: str) -> str:
+    norm_side = side.strip().upper()
+    if norm_side not in {"BUY", "SELL"}:
+        raise ValueError(f"Unsupported order side: {side!r}")
+    return norm_side
 
 
 def _to_stop_order(rec: PaperStopOrderRecord) -> StopOrder:
@@ -60,15 +55,29 @@ class PaperAdapter(ExchangeAdapter):
         paper_cfg: PaperConfig,
         quote_currency: str,
         *,
-        now_fn: Callable[[], datetime] = _utc_now,
+        now_fn: Callable[[], datetime] = utc_now,
     ) -> None:
-        if getattr(public_adapter, "_allow_private_writes", False):
+        if getattr(public_adapter, "allow_private_writes", False) or getattr(
+            public_adapter, "_allow_private_writes", False
+        ):
             raise ValueError("PaperAdapter requires a public-only adapter with private writes disabled.")
         self._public = public_adapter
         self._store = store
         self._paper_cfg = paper_cfg
         self._quote_currency = quote_currency.upper()
         self._now_fn = now_fn
+
+    def close(self) -> None:
+        """Close the underlying public exchange adapter if it exposes a close method."""
+        close_fn = getattr(self._public, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def __enter__(self) -> PaperAdapter:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
 
     # Delegated public read-only market data
 
@@ -147,7 +156,7 @@ class PaperAdapter(ExchangeAdapter):
                 if hit_fill_price is None:
                     continue
 
-                base_asset, quote_asset = _split_symbol(rec.symbol, self._quote_currency)
+                base_asset, quote_asset = split_symbol(rec.symbol, self._quote_currency)
                 avail_base = balances.get(base_asset, Decimal("0"))
                 sell_qty = min(avail_base, rec.quantity)
                 gross_proceeds = sell_qty * hit_fill_price
@@ -188,8 +197,8 @@ class PaperAdapter(ExchangeAdapter):
         fill_price: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        norm_side = side.upper()
-        base_asset, quote_asset = _split_symbol(symbol, self._quote_currency)
+        norm_side = _validate_order_side(side)
+        base_asset, quote_asset = split_symbol(symbol, self._quote_currency)
         fee_rate = self._paper_cfg.taker_fee_pct
         order_id = f"paper_ord_{uuid.uuid4().hex[:12]}"
 
@@ -288,7 +297,7 @@ class PaperAdapter(ExchangeAdapter):
         limit_price: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        norm_side = side.upper()
+        norm_side = _validate_order_side(side)
         book = self.get_orderbook_top(symbol)
         slip_rate = self._paper_cfg.slippage_pct
 
@@ -336,7 +345,7 @@ class PaperAdapter(ExchangeAdapter):
         quantity: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        norm_side = side.upper()
+        norm_side = _validate_order_side(side)
         book = self.get_orderbook_top(symbol)
         slip_rate = self._paper_cfg.slippage_pct
         fill_price = (
@@ -344,6 +353,8 @@ class PaperAdapter(ExchangeAdapter):
             if norm_side == "BUY"
             else book.best_bid * (Decimal("1") - slip_rate)
         )
+        if fill_price <= Decimal("0"):
+            raise ValueError(f"Non-positive top-of-book price for {symbol} {norm_side}: {fill_price}")
         return self._execute_virtual_fill(
             symbol=symbol,
             side=norm_side,
@@ -363,6 +374,7 @@ class PaperAdapter(ExchangeAdapter):
         client_order_id: str,
     ) -> StopOrder:
         smart_id = f"paper_stop_{uuid.uuid4().hex[:12]}"
+        norm_side = _validate_order_side(side)
         now = self._now_fn()
 
         def _mutator(
@@ -373,7 +385,7 @@ class PaperAdapter(ExchangeAdapter):
                 smart_order_id=smart_id,
                 client_order_id=client_order_id,
                 symbol=symbol,
-                side=side.upper(),
+                side=norm_side,
                 quantity=quantity,
                 stop_price=stop_price,
                 state="PENDING",

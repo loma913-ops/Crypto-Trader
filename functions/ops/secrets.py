@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import os
-from typing import Any
+from typing import Any, Literal, overload
 
 
 class SecretsError(RuntimeError):
@@ -90,6 +90,33 @@ def load_ops_secrets(
         telegram_allowed_user_ids=_req_int_set(bundle, secret_name, "telegram_allowed_user_ids"),
         gemini_api_key=_req_nonempty_str(bundle, secret_name, "gemini_api_key"),
     )
+
+
+@overload
+def load_exchange_secrets(
+    secret_name: str,
+    *,
+    required: Literal[True],
+    env: Mapping[str, str] | None = None,
+) -> ExchangeSecrets: ...
+
+
+@overload
+def load_exchange_secrets(
+    secret_name: str,
+    *,
+    required: Literal[False],
+    env: Mapping[str, str] | None = None,
+) -> ExchangeSecrets | None: ...
+
+
+@overload
+def load_exchange_secrets(
+    secret_name: str,
+    *,
+    required: bool,
+    env: Mapping[str, str] | None = None,
+) -> ExchangeSecrets | None: ...
 
 
 def load_exchange_secrets(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from config import StrategyConfig
+from config import REGISTERED_STRATEGIES, StrategyConfig
 from core.strategies.base import TradingStrategy
 from core.strategies.donchian_ema import DonchianEmaStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
@@ -29,10 +29,4 @@ def build_strategy(strategy_cfg: StrategyConfig, strategy_name: str | None = Non
 
 def list_registered_strategies() -> tuple[str, ...]:
     """Return all registered strategy identifiers."""
-    return (
-        "donchian_ema",
-        "ichimoku",
-        "keltner_breakout",
-        "supertrend_rsi",
-        "dual_ema_adx",
-    )
+    return REGISTERED_STRATEGIES

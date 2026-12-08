@@ -7,7 +7,7 @@ import sys
 from scripts.prepare_deploy import prepare_deploy
 
 
-def test_prepare_deploy_bundles_config_and_requirements(tmp_path: Path) -> None:
+def test_prepare_deploy_bundles_config_and_requirements() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     req_path = prepare_deploy(repo_root=repo_root, skip_uv_export=True)
     assert req_path.is_file()

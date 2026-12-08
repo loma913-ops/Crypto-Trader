@@ -3,34 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 import hmac
 import json
 import secrets
 import time
-from typing import Any, Callable
+from typing import Callable
 import uuid
 
 import httpx
 
-from adapters.base import Candle, ExchangeAdapter
+from adapters.base import Candle, ExchangeAdapter, MarketRules
 from adapters.poloniex import ExchangeAPIError
 from config import AgentConfig, TelegramConfig
 from core.executor import execute_flatten
 from core.reconciler import reconcile_state
-from ops.rate_limit import TokenBucketRateLimiter, parse_retry_after
-from ops.secrets import OpsSecrets
+from ops.clock import midnight_utc, utc_now
+from ops.rate_limit import TokenBucketRateLimiter, compute_backoff_delay, parse_retry_after
+from ops.secrets import OpsSecrets, SecretsError
 from ops.store import CycleRecordDoc, FirestoreStore, StoreError
-
-
-def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
-
-
-def _midnight_utc(dt: datetime) -> datetime:
-    utc_dt = dt.astimezone(timezone.utc)
-    return datetime(utc_dt.year, utc_dt.month, utc_dt.day, 0, 0, 0, tzinfo=timezone.utc)
 
 
 class TelegramAPIError(RuntimeError):
@@ -67,6 +59,12 @@ class TelegramClient:
         if self._owns_client:
             self._client.close()
 
+    def __enter__(self) -> TelegramClient:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
     def _truncate(self, text: str) -> str:
         if len(text) <= self._config.max_message_chars:
             return text
@@ -86,9 +84,10 @@ class TelegramClient:
             except httpx.TransportError as exc:
                 last_err = str(exc)
                 if attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)
@@ -98,8 +97,12 @@ class TelegramClient:
             if resp.status_code == 429:
                 last_err = f"Telegram HTTP 429: {resp.text[:200]}"
                 retry_after = parse_retry_after(resp.headers.get("Retry-After"))
-                backoff = self._config.retry_backoff_seconds * (2**attempt)
-                delay = min(self._config.max_retry_delay_seconds, max(backoff, retry_after or 0.0))
+                delay = compute_backoff_delay(
+                    attempt,
+                    self._config.retry_backoff_seconds,
+                    self._config.max_retry_delay_seconds,
+                    retry_after_seconds=retry_after,
+                )
                 self._rate_limiter.penalize(delay)
                 if attempt + 1 < attempts:
                     continue
@@ -108,9 +111,10 @@ class TelegramClient:
             if resp.status_code >= 500:
                 last_err = f"Telegram HTTP {resp.status_code}: {resp.text[:200]}"
                 if attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)
@@ -140,7 +144,7 @@ class TelegramWebhookHandler:
         store: FirestoreStore,
         adapter_factory: Callable[[str], ExchangeAdapter],
         telegram_client: TelegramClient,
-        now_fn: Callable[[], datetime] = _utc_now,
+        now_fn: Callable[[], datetime] = utc_now,
     ) -> None:
         self._config = config
         self._secrets = ops_secrets
@@ -157,7 +161,9 @@ class TelegramWebhookHandler:
                 return val
         return ""
 
-    def _fetch_sync_inputs(self, adapter: ExchangeAdapter) -> tuple[dict[str, Any], dict[str, list[Candle]]]:
+    def _fetch_sync_inputs(
+        self, adapter: ExchangeAdapter
+    ) -> tuple[dict[str, MarketRules], dict[str, list[Candle]]]:
         watchlist = self._config.exchange.watchlist
         market_rules = adapter.get_market_rules(watchlist)
         now_ms = int(self._now_fn().timestamp() * 1000)
@@ -230,7 +236,7 @@ class TelegramWebhookHandler:
 
         try:
             reply = self._dispatch_command(text.strip())
-        except (StoreError, ExchangeAPIError) as exc:
+        except (StoreError, ExchangeAPIError, SecretsError) as exc:
             reply = f"Command failed: {exc}"
         self._tg.send_message(chat_id, reply)
         return 200, "OK"
@@ -260,25 +266,27 @@ class TelegramWebhookHandler:
 
     def _cmd_status(self) -> str:
         snap = self._store.load_cycle_snapshot(self._config.exchange.watchlist)
-        rt = snap.runtime
-        pf = snap.portfolio
+        runtime = snap.runtime
+        portfolio = snap.portfolio
         dd_pct = (
-            ((pf.hwm_usdt - pf.equity_usdt) / pf.hwm_usdt) * Decimal("100")
-            if pf.hwm_usdt > Decimal("0") and pf.equity_usdt < pf.hwm_usdt
+            ((portfolio.hwm_usdt - portfolio.equity_usdt) / portfolio.hwm_usdt) * Decimal("100")
+            if portfolio.hwm_usdt > Decimal("0") and portfolio.equity_usdt < portfolio.hwm_usdt
             else Decimal("0")
         )
         lines = [
-            f"Mode: {rt.mode} | Strategy: {self._config.strategy.active_strategy}",
-            f"Paused: {rt.paused} | Halted: {rt.halted} ({rt.halt_type})",
+            f"Mode: {runtime.mode} | Strategy: {self._config.strategy.active_strategy}",
+            f"Paused: {runtime.paused} | Halted: {runtime.halted} ({runtime.halt_type})",
         ]
-        if rt.halt_reason:
-            lines.append(f"Halt Reason: {rt.halt_reason}")
-        if rt.max_capital_override_usdt is not None:
-            lines.append(f"Canary Cap: {rt.max_capital_override_usdt:.2f} {self._config.exchange.quote_currency}")
+        if runtime.halt_reason:
+            lines.append(f"Halt Reason: {runtime.halt_reason}")
+        if runtime.max_capital_override_usdt is not None:
+            lines.append(
+                f"Canary Cap: {runtime.max_capital_override_usdt:.2f} {self._config.exchange.quote_currency}"
+            )
         lines.extend(
             [
-                f"Equity: {pf.equity_usdt:.2f} | Free: {pf.free_usdt:.2f} {self._config.exchange.quote_currency}",
-                f"HWM: {pf.hwm_usdt:.2f} | Drawdown: {dd_pct:.2f}% | Daily Base: {pf.daily_baseline_usdt:.2f}",
+                f"Equity: {portfolio.equity_usdt:.2f} | Free: {portfolio.free_usdt:.2f} {self._config.exchange.quote_currency}",
+                f"HWM: {portfolio.hwm_usdt:.2f} | Drawdown: {dd_pct:.2f}% | Daily Base: {portfolio.daily_baseline_usdt:.2f}",
                 "Positions:",
             ]
         )
@@ -297,10 +305,10 @@ class TelegramWebhookHandler:
         return "\n".join(lines)
 
     def _cmd_pause(self) -> str:
-        snap = self._store.load_cycle_snapshot(self._config.exchange.watchlist)
-        if snap.runtime.paused:
+        runtime = self._store.load_runtime_config()
+        if runtime.paused:
             return "Agent is already paused."
-        self._store.update_runtime_config(snap.runtime.revision, paused=True)
+        self._store.update_runtime_config(runtime.revision, paused=True)
         return "Agent paused. New entries blocked; open positions and Smart Orders remain active."
 
     def _cmd_sync(self) -> str:
@@ -335,20 +343,18 @@ class TelegramWebhookHandler:
 
     def _cmd_resume(self, args: list[str]) -> str:
         now = self._now_fn()
-        snap = self._store.load_cycle_snapshot(self._config.exchange.watchlist)
-        rt = snap.runtime
-        pf = snap.portfolio
+        runtime, portfolio = self._store.load_runtime_and_portfolio()
 
-        if not rt.paused and not rt.halted:
+        if not runtime.paused and not runtime.halted:
             return "Agent is already active (not paused or halted)."
 
         is_confirm = len(args) == 2 and args[0].lower() == "confirm"
-        if rt.halted and rt.halt_type == "FINANCIAL":
+        if runtime.halted and runtime.halt_type == "FINANCIAL":
             if not is_confirm:
                 nonce = secrets.token_hex(4)
                 ttl = self._config.execution.confirm_nonce_ttl_seconds
                 self._store.update_portfolio_state(
-                    pf.revision,
+                    portfolio.revision,
                     pending_confirm_action="RESUME_REANCHOR",
                     pending_confirm_nonce=nonce,
                     pending_confirm_started_at=now,
@@ -356,23 +362,23 @@ class TelegramWebhookHandler:
                     pending_confirm_expires_at=now + timedelta(seconds=ttl),
                 )
                 return (
-                    f"FINANCIAL halt active ({rt.halt_reason}). "
+                    f"FINANCIAL halt active ({runtime.halt_reason}). "
                     f"To re-anchor HWM & daily baseline to current equity and resume, send within {ttl}s:\n"
                     f"/resume confirm {nonce}"
                 )
 
             provided_nonce = args[1]
             if (
-                pf.pending_confirm_action != "RESUME_REANCHOR"
-                or not pf.pending_confirm_nonce
+                portfolio.pending_confirm_action != "RESUME_REANCHOR"
+                or not portfolio.pending_confirm_nonce
                 or not hmac.compare_digest(
                     provided_nonce.encode("utf-8"),
-                    pf.pending_confirm_nonce.encode("utf-8"),
+                    portfolio.pending_confirm_nonce.encode("utf-8"),
                 )
             ):
                 return "Invalid or missing financial resume confirmation nonce."
-            if pf.pending_confirm_expires_at is None or now > pf.pending_confirm_expires_at:
-                self._store.update_portfolio_state(pf.revision, clear_pending_confirm=True)
+            if portfolio.pending_confirm_expires_at is None or now > portfolio.pending_confirm_expires_at:
+                self._store.update_portfolio_state(portfolio.revision, clear_pending_confirm=True)
                 return "Confirmation nonce expired. Run /resume again to generate a new nonce."
 
             holder_id = f"resume_{uuid.uuid4().hex[:10]}"
@@ -399,7 +405,7 @@ class TelegramWebhookHandler:
                     recon.portfolio.revision,
                     hwm_usdt=recon.equity_usdt,
                     daily_baseline_usdt=recon.equity_usdt,
-                    daily_baseline_at=_midnight_utc(now),
+                    daily_baseline_at=midnight_utc(now),
                     consecutive_errors=0,
                     clear_pending_confirm=True,
                 )
@@ -481,15 +487,14 @@ class TelegramWebhookHandler:
 
     def _cmd_flatten(self, args: list[str]) -> str:
         now = self._now_fn()
-        snap = self._store.load_cycle_snapshot(self._config.exchange.watchlist)
-        pf = snap.portfolio
+        runtime, portfolio = self._store.load_runtime_and_portfolio()
 
         is_confirm = len(args) == 2 and args[0].lower() == "confirm"
         if not is_confirm:
             nonce = secrets.token_hex(4)
             ttl = self._config.execution.confirm_nonce_ttl_seconds
             self._store.update_portfolio_state(
-                pf.revision,
+                portfolio.revision,
                 pending_confirm_action="FLATTEN",
                 pending_confirm_nonce=nonce,
                 pending_confirm_started_at=now,
@@ -497,35 +502,62 @@ class TelegramWebhookHandler:
                 pending_confirm_expires_at=now + timedelta(seconds=ttl),
             )
             return (
-                f"CONFIRM EMERGENCY FLATTEN ({snap.runtime.mode}): "
+                f"CONFIRM EMERGENCY FLATTEN ({runtime.mode}): "
                 "this cancels all Smart Orders, market-sells all open watchlist positions, and halts the bot.\n"
                 f"Send within {ttl}s: /flatten confirm {nonce}"
             )
 
         provided_nonce = args[1]
         if (
-            pf.pending_confirm_action != "FLATTEN"
-            or not pf.pending_confirm_nonce
-            or not hmac.compare_digest(provided_nonce, pf.pending_confirm_nonce)
+            portfolio.pending_confirm_action != "FLATTEN"
+            or not portfolio.pending_confirm_nonce
+            or not hmac.compare_digest(
+                provided_nonce.encode("utf-8"),
+                portfolio.pending_confirm_nonce.encode("utf-8"),
+            )
         ):
             return "Invalid or missing flatten confirmation nonce."
-        if pf.pending_confirm_expires_at is None or now > pf.pending_confirm_expires_at:
-            self._store.update_portfolio_state(pf.revision, clear_pending_confirm=True)
+        if portfolio.pending_confirm_expires_at is None or now > portfolio.pending_confirm_expires_at:
+            self._store.update_portfolio_state(portfolio.revision, clear_pending_confirm=True)
             return "Flatten confirmation nonce expired. Run /flatten again to generate a new nonce."
 
         holder_id = f"flatten_{uuid.uuid4().hex[:10]}"
         lock = self._store.acquire_lock(holder_id, self._config.execution.lock_ttl_seconds)
         try:
-            self._store.update_portfolio_state(pf.revision, clear_pending_confirm=True)
-            adapter = self._adapter_factory(snap.runtime.mode)
-            res = execute_flatten(config=self._config, adapter=adapter, store=self._store)
+            fresh_snap = self._store.load_cycle_snapshot(self._config.exchange.watchlist)
+            fresh_portfolio = fresh_snap.portfolio
+            if (
+                fresh_portfolio.pending_confirm_action != "FLATTEN"
+                or not fresh_portfolio.pending_confirm_nonce
+                or not hmac.compare_digest(
+                    provided_nonce.encode("utf-8"),
+                    fresh_portfolio.pending_confirm_nonce.encode("utf-8"),
+                )
+            ):
+                return "Invalid or missing flatten confirmation nonce."
+            if (
+                fresh_portfolio.pending_confirm_expires_at is None
+                or now > fresh_portfolio.pending_confirm_expires_at
+            ):
+                self._store.update_portfolio_state(fresh_portfolio.revision, clear_pending_confirm=True)
+                return "Flatten confirmation nonce expired. Run /flatten again to generate a new nonce."
+
+            self._store.update_portfolio_state(fresh_portfolio.revision, clear_pending_confirm=True)
+            adapter = self._adapter_factory(fresh_snap.runtime.mode)
+            res = execute_flatten(
+                config=self._config,
+                adapter=adapter,
+                store=self._store,
+                snapshot=fresh_snap,
+            )
             return res.summary_text
         finally:
             self._store.release_lock(holder_id, lock.revision)
 
     def _cmd_llm(self) -> str:
         stats = self._store.get_llm_decision_stats(
-            recent_limit=self._config.telegram.llm_history_limit
+            recent_limit=self._config.telegram.llm_history_limit,
+            sample_limit=self._config.telegram.llm_stats_sample_limit,
         )
         if stats.total_sampled == 0:
             return "No LLM veto decisions recorded yet."

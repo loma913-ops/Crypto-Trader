@@ -17,6 +17,7 @@ private_rate_limit_requests_per_second = 5.0
 private_rate_limit_burst = 5
 fee_estimate_pct = "0.002"
 wallet_sync_lookback_seconds = 3600
+orderbook_depth_limit = 5
 
 [strategy]
 active_strategy = "supertrend_rsi"
@@ -80,6 +81,7 @@ ioc_slippage_cap_pct = "0.004"
 smart_order_retries = 3
 lock_ttl_seconds = 300
 confirm_nonce_ttl_seconds = 60
+smart_order_retry_delay_seconds = 0.5
 
 [firebase]
 region = "europe-west4"
@@ -124,6 +126,7 @@ max_headline_chars = 240
 min_successful_feeds = 1
 rate_limit_requests_per_second = 2.0
 rate_limit_burst = 4
+rate_limit_429_cooldown_seconds = 2.0
 global_keywords = ["USDT", "Tether", "Poloniex"]
 
 [news.asset_keywords]
@@ -160,6 +163,7 @@ max_message_chars = 3800
 max_webhook_payload_bytes = 32768
 daily_heartbeat_utc_hour = 0
 llm_history_limit = 3
+llm_stats_sample_limit = 50
 
 [backtest]
 initial_capital_usdt = "400.00"
@@ -176,6 +180,9 @@ sensitivity_exit_lookbacks = [8, 10, 15]
 sensitivity_atr_multipliers = ["2.0", "2.5", "3.0"]
 sensitivity_cooldown_bars = [0, 3, 6]
 canary_test_capitals_usdt = ["50", "100", "150", "200", "300", "400", "450"]
+no_loss_profit_factor_cap = "999.99"
+sensitivity_top_n = 5
+min_viable_canary_trades = 5
 
 [comparison]
 strategies = ["donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx"]
@@ -186,6 +193,7 @@ weight_calmar = "0.25"
 weight_profit_factor = "0.20"
 weight_oos_avg_return = "0.20"
 weight_oos_positive_ratio = "0.10"
+profit_factor_cap = "5.0"
 
 [[comparison.ichimoku_presets]]
 label = "crypto_strict_kijun"
@@ -255,6 +263,10 @@ min_train_trades = 25
 max_train_drawdown_pct = "30.0"
 min_neighbor_profitable_ratio = "0.50"
 top_candidates_to_show = 3
+calmar_score_min = "-2.0"
+calmar_score_max = "5.0"
+profit_factor_score_max = "4.0"
+caution_max_holdout_drawdown_pct = "25.0"
 
 [optimizer.donchian_ema]
 ema_periods = [150, 200, 250]

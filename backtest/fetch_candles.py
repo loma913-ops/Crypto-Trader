@@ -7,6 +7,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import time
+from typing import Any
 
 from adapters.base import Candle, MarketRules
 from adapters.poloniex import PoloniexSpotAdapter
@@ -26,7 +27,7 @@ def _candle_to_dict(c: Candle) -> dict[str, object]:
     }
 
 
-def _dict_to_candle(d: dict[str, object]) -> Candle:
+def _dict_to_candle(d: dict[str, Any]) -> Candle:
     return Candle(
         open_time_ms=int(d["open_time_ms"]),
         close_time_ms=int(d["close_time_ms"]),
@@ -68,7 +69,7 @@ def fetch_symbol_history(
                 by_open[candle.open_time_ms] = candle
         if page_end_ms >= end_time_ms:
             break
-        # Overlap by 1 bar at page boundaries (deduplicated by open_time_ms) so zero bars are skipped
+        # Advance to page_end_ms (deduplicated by open_time_ms) so zero bars are skipped
         cursor_ms = page_end_ms
 
     return [by_open[k] for k in sorted(by_open)]

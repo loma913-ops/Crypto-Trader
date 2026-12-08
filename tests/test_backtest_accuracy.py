@@ -202,3 +202,31 @@ def test_end_of_window_deducts_liquidation_fee_and_slippage() -> None:
     assert res.open_positions_at_end == 1
     # Round-trip 1% fee + 1% slip each way (~4% on deployed capital) -> strictly below 400
     assert res.final_equity_usdt < Decimal("399")
+
+
+def test_zero_trade_simulation_returns_zero_profit_factor() -> None:
+    cfg = load_config()
+    cfg = replace(cfg, exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)))
+    rules = {
+        "BTC_USDT": MarketRules(
+            symbol="BTC_USDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            price_scale=2,
+            quantity_scale=4,
+            min_amount=Decimal("1"),
+            min_quantity=Decimal("0.0001"),
+            state="NORMAL",
+        )
+    }
+    candles = {"BTC_USDT": [_c(i, "100", "100", "100", "100") for i in range(4)]}
+    strat = _OneShotStrategy(cfg.strategy.common, stop_price=Decimal("200"))  # invalid stop -> 0 trades
+    res = run_simulation(
+        config=cfg,
+        strategy=strat,
+        candles_by_symbol=candles,
+        market_rules=rules,
+        initial_capital_usdt=Decimal("400"),
+    )
+    assert res.trade_count == 0
+    assert res.profit_factor == Decimal("0")

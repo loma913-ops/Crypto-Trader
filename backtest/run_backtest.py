@@ -121,19 +121,19 @@ def compute_buy_and_hold_benchmark(
     start_prices: dict[str, Decimal] = {}
 
     for sym in watchlist:
-        s_price = candles_by_symbol[sym][index_by_sym[sym][start_ts]].open
-        e_price = candles_by_symbol[sym][index_by_sym[sym][end_ts]].close
-        start_prices[sym] = s_price
-        per_sym_ret[sym] = ((e_price - s_price) / s_price) * Decimal("100")
+        start_price = candles_by_symbol[sym][index_by_sym[sym][start_ts]].open
+        end_price = candles_by_symbol[sym][index_by_sym[sym][end_ts]].close
+        start_prices[sym] = start_price
+        per_sym_ret[sym] = ((end_price - start_price) / start_price) * Decimal("100")
 
         peak = Decimal("0")
         mdd = Decimal("0")
         for step in range(start_bar_offset, stop_idx):
-            c_price = candles_by_symbol[sym][index_by_sym[sym][common_ts[step]]].close
-            if c_price > peak:
-                peak = c_price
+            close_price = candles_by_symbol[sym][index_by_sym[sym][common_ts[step]]].close
+            if close_price > peak:
+                peak = close_price
             if peak > Decimal("0"):
-                dd = ((peak - c_price) / peak) * Decimal("100")
+                dd = ((peak - close_price) / peak) * Decimal("100")
                 if dd > mdd:
                     mdd = dd
         per_sym_dd[sym] = mdd
@@ -445,7 +445,12 @@ def run_simulation(
     win_rate = (Decimal(len(wins)) / Decimal(trade_count) * Decimal("100")) if trade_count else Decimal("0")
     gross_wins = sum((t.net_pnl_usdt for t in wins), Decimal("0"))
     gross_losses = abs(sum((t.net_pnl_usdt for t in losses), Decimal("0")))
-    profit_factor = (gross_wins / gross_losses) if gross_losses > 0 else Decimal("999.99")
+    if gross_losses > Decimal("0"):
+        profit_factor = gross_wins / gross_losses
+    elif gross_wins > Decimal("0"):
+        profit_factor = config.backtest.no_loss_profit_factor_cap
+    else:
+        profit_factor = Decimal("0")
     closed_pnl = sum((t.net_pnl_usdt for t in trades), Decimal("0"))
     expectancy = (closed_pnl / Decimal(trade_count)) if trade_count else Decimal("0")
 
@@ -562,7 +567,7 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         f"| Profit Factor | {baseline.profit_factor:.2f} |",
         f"| Expectancy | ${baseline.expectancy_usdt:+.2f} / trade |",
         f"| Closed PnL / Top-3 Trades / Excl. Top-3 | ${baseline.closed_pnl_usdt:+.2f} / ${baseline.top3_trades_pnl_usdt:+.2f} / ${baseline.pnl_excl_top3_usdt:+.2f} |",
-        f"| Live Circuit-Breaker Breaches (Daily 5% / DD 15%) | {baseline.daily_halt_breaches} / {baseline.drawdown_halt_breaches} |",
+        f"| Live Circuit-Breaker Breaches (Daily {cfg.risk.daily_loss_halt_pct * 100:.0f}% / DD {cfg.risk.max_drawdown_halt_pct * 100:.0f}%) | {baseline.daily_halt_breaches} / {baseline.drawdown_halt_breaches} |",
         f"| Trades by Symbol | {baseline.trades_by_symbol} |",
         f"| Skipped (< minAmount) | {baseline.skipped_min_notional} |",
         f"| Skipped (Reserve) | {baseline.skipped_insufficient_reserve} |",
@@ -596,15 +601,17 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
                         grid_results.append((f"ent={ent}, ext={ext}, atr={mult}, cd={cd}", res))
 
         positive_runs = sum(1 for _, r in grid_results if r.total_return_pct > 0)
-        top_5 = sorted(grid_results, key=lambda x: x[1].total_return_pct, reverse=True)[:5]
+        top_n = sorted(grid_results, key=lambda x: x[1].total_return_pct, reverse=True)[
+            : cfg.backtest.sensitivity_top_n
+        ]
         lines.extend([
             "",
-            f"## 3. Parameter Sensitivity Grid (In-Sample Diagnostics: Top 5 of {len(grid_results)}, {positive_runs} Profitable)",
+            f"## 3. Parameter Sensitivity Grid (In-Sample Diagnostics: Top {cfg.backtest.sensitivity_top_n} of {len(grid_results)}, {positive_runs} Profitable)",
             "",
             "| Parameters | Return | Max Drawdown | Trades | Win Rate | Profit Factor |",
             "| --- | --- | --- | --- | --- | --- |",
         ])
-        for label, r in top_5:
+        for label, r in top_n:
             lines.append(
                 f"| `{label}` | {r.total_return_pct:+.2f}% | {r.max_drawdown_pct:.2f}% | "
                 f"{r.trade_count} | {r.win_rate_pct:.1f}% | {r.profit_factor:.2f} |"
@@ -681,9 +688,10 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
             "(exposes parameter-selection overfitting risk vs. full-sample grid tuning)."
         )
 
+    feasibility_section_num = 5 if active_strategy.name == "donchian_ema" else 3
     lines.extend([
         "",
-        "## 5. Sub-$500 `minAmount` & Canary Capital Feasibility",
+        f"## {feasibility_section_num}. Sub-$500 `minAmount` & Canary Capital Feasibility",
         "",
         "| Capital (USDT) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |",
         "| --- | --- | --- | --- | --- |",
@@ -698,7 +706,11 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
             initial_capital_usdt=cap,
         )
         total_skipped = sum(res.skipped_min_notional.values())
-        if min_viable_canary is None and res.trade_count >= 5 and total_skipped == 0:
+        if (
+            min_viable_canary is None
+            and res.trade_count >= cfg.backtest.min_viable_canary_trades
+            and total_skipped == 0
+        ):
             min_viable_canary = cap
         lines.append(
             f"| ${cap} | {res.trade_count} | {total_skipped} | "

@@ -7,6 +7,22 @@ from decimal import Decimal
 from typing import Protocol, Sequence
 
 
+def split_symbol(symbol: str, quote_currency: str) -> tuple[str, str]:
+    """Split a spot symbol like 'BTC_USDT' into uppercase (base_asset, quote_asset)."""
+    norm_symbol = symbol.strip().upper()
+    norm_quote = quote_currency.strip().upper()
+    suffix = f"_{norm_quote}"
+    if norm_quote and norm_symbol.endswith(suffix):
+        base = norm_symbol[: -len(suffix)]
+        if base:
+            return base, norm_quote
+    if "_" in norm_symbol:
+        base, quote = norm_symbol.split("_", 1)
+        if base and quote:
+            return base, quote
+    raise ValueError(f"Cannot split symbol {symbol!r} into base and quote assets")
+
+
 @dataclass(frozen=True)
 class Candle:
     """Normalized closed OHLCV bar ordered ascending by open_time_ms."""

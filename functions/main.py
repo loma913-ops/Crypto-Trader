@@ -38,9 +38,10 @@ def _build_adapter(mode: str, cfg: AgentConfig, store: FirestoreStore) -> Exchan
             paper_cfg=cfg.paper,
             quote_currency=cfg.exchange.quote_currency,
         )
+    if norm_mode not in {"CANARY", "LIVE"}:
+        raise ValueError(f"Unsupported runtime mode: {mode!r}")
 
     ex_secrets = load_exchange_secrets(cfg.firebase.exchange_secret_name, required=True)
-    assert ex_secrets is not None
     return PoloniexSpotAdapter(
         cfg.exchange,
         api_key=ex_secrets.poloniex_api_key,
@@ -61,7 +62,7 @@ def _build_adapter(mode: str, cfg: AgentConfig, store: FirestoreStore) -> Exchan
 def trading_cycle(event: scheduler_fn.ScheduledEvent) -> None:
     """Scheduled 4-hour trading cycle entrypoint."""
     _ensure_firebase_app()
-    cfg = load_config()
+    cfg = _CONFIG
     ops_secrets = load_ops_secrets(cfg.firebase.ops_secret_name)
     db_client = firestore.client()
     store = FirestoreStore(db_client)
@@ -100,7 +101,7 @@ def trading_cycle(event: scheduler_fn.ScheduledEvent) -> None:
 def telegram_webhook(req: https_fn.Request) -> https_fn.Response:
     """Authenticated Telegram Bot HTTPS webhook entrypoint."""
     _ensure_firebase_app()
-    cfg = load_config()
+    cfg = _CONFIG
     ops_secrets = load_ops_secrets(cfg.firebase.ops_secret_name)
     db_client = firestore.client()
     store = FirestoreStore(db_client)

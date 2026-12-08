@@ -125,17 +125,17 @@ def compute_rsi_series(closes: Sequence[Decimal], period: int) -> list[Decimal |
     avg_gain = sum(gains[1 : period + 1], zero) / period_dec
     avg_loss = sum(losses[1 : period + 1], zero) / period_dec
 
-    def _rsi(g: Decimal, l: Decimal) -> Decimal:
-        if l == zero:
-            return hundred if g > zero else fifty
-        rs = g / l
+    def _compute_rsi_value(avg_gain_value: Decimal, avg_loss_value: Decimal) -> Decimal:
+        if avg_loss_value == zero:
+            return hundred if avg_gain_value > zero else fifty
+        rs = avg_gain_value / avg_loss_value
         return hundred - (hundred / (one + rs))
 
-    result[period] = _rsi(avg_gain, avg_loss)
+    result[period] = _compute_rsi_value(avg_gain, avg_loss)
     for idx in range(period + 1, n):
         avg_gain = ((avg_gain * prev_weight) + gains[idx]) / period_dec
         avg_loss = ((avg_loss * prev_weight) + losses[idx]) / period_dec
-        result[idx] = _rsi(avg_gain, avg_loss)
+        result[idx] = _compute_rsi_value(avg_gain, avg_loss)
     return result
 
 

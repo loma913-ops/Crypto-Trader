@@ -4,9 +4,10 @@
 //
 // Architecture & Access Model:
 //   This project is a backend-only autonomous spot crypto trading agent running
-//   on Python 3.14 Cloud Run functions (2nd gen). All Firestore reads and
-//   writes are executed server-side via the Firebase Admin SDK using IAM
-//   service account credentials, which bypasses Firestore Security Rules.
+//   on Cloud Run functions (2nd gen, python313 runtime; local dev Python 3.14).
+//   All Firestore reads and writes are executed server-side via the Firebase
+//   Admin SDK using IAM service account credentials, which bypasses Firestore
+//   Security Rules.
 //
 //   There is NO client web or mobile SDK in this system. Every client SDK path
 //   (authenticated or unauthenticated) is strictly denied by default so that no
@@ -17,18 +18,23 @@
 // Assumed Data Model (Managed Exclusively by Firebase Admin SDK)
 // =============================================================================
 //
+// Note: Exact-Decimal monetary and quantity fields (e.g., equity_usdt, qty,
+//       stop_price, fee_usdt, entry_fee_usdt, amount) are persisted as Decimal
+//       strings in Firestore by FirestoreStore.
+//
 // Document: config/runtime
 //   Mutable operational control document only (static params in agent_config.toml).
 //   Fields: mode (string: SHADOW | CANARY | LIVE), paused (bool), halted (bool),
 //           halt_reason (string), halt_type (string: NONE | FINANCIAL | OPERATIONAL),
-//           max_capital_override_usdt (number/null), revision (int),
+//           max_capital_override_usdt (decimal string/null), revision (int),
 //           updatedAt (timestamp)
 //
 // Document: state/portfolio
 //   Live accounting, cashflow-adjusted HWM, and two-step Telegram confirmation state.
-//   Fields: equity_usdt (number), free_usdt (number), hwm_usdt (number),
-//           daily_baseline_usdt (number), daily_baseline_at (timestamp),
-//           last_wallet_sync_at (timestamp), consecutive_errors (int),
+//   Fields: equity_usdt (decimal string), free_usdt (decimal string),
+//           hwm_usdt (decimal string), daily_baseline_usdt (decimal string),
+//           daily_baseline_at (timestamp), last_wallet_sync_at (timestamp),
+//           consecutive_errors (int),
 //           pending_confirm_action (string: FLATTEN | RESUME_REANCHOR | NONE),
 //           pending_confirm_nonce (string/null),
 //           pending_confirm_started_at (timestamp/null),
@@ -43,9 +49,11 @@
 //
 // Collection: positions/{symbol}
 //   Flat, bounded current position state per watchlist symbol.
-//   Fields: status (string: OPEN | FLAT), strategy_name (string), qty (number),
-//           entry_price (number), entry_at (timestamp), smart_order_id (string/null),
-//           stop_price (number), initial_stop_price (number),
+//   Fields: status (string: OPEN | FLAT), strategy_name (string),
+//           qty (decimal string), entry_price (decimal string),
+//           entry_fee_usdt (decimal string), entry_at (timestamp/null),
+//           smart_order_id (string/null), stop_price (decimal string),
+//           initial_stop_price (decimal string),
 //           cooldown_until_candle_at (timestamp/null), revision (int),
 //           updatedAt (timestamp)
 //
@@ -53,16 +61,17 @@
 //   Append-only historical ledger of trade lifecycles and position mutations.
 //   Fields: event_type (string: ENTRY_OPENED | STOP_RATCHETED | EXIT_TREND |
 //           EXIT_STOP_TRIGGERED | EXIT_FLATTEN | PARTIAL_FILL_DUST),
-//           strategy_name (string), exit_reason (string/null), qty (number),
-//           price (number), fee_usdt (number), realized_pnl_usdt (number/null),
+//           strategy_name (string), exit_reason (string/null),
+//           qty (decimal string), price (decimal string),
+//           fee_usdt (decimal string), realized_pnl_usdt (decimal string/null),
 //           smart_order_id (string/null), client_order_id (string/null),
 //           createdAt (timestamp)
 //
 // Collection: cycles/{cycle_id}
 //   Audit log of every 4-hour strategy evaluation cycle.
-//   Fields: strategy_name (string), candle_close_at (timestamp), equity_usdt (number),
-//           signals (list), actions (list), errors (list), duration_ms (int),
-//           createdAt (timestamp)
+//   Fields: strategy_name (string), candle_close_at (timestamp),
+//           equity_usdt (decimal string), signals (list), actions (list),
+//           errors (list), duration_ms (int), createdAt (timestamp)
 //
 // Collection: llm_decisions/{decision_id}
 //   Explainability and counterfactual replay dataset for LLM veto quality review.
@@ -74,14 +83,15 @@
 //
 // Collection: cashflows/{tx_id}
 //   Idempotent ledger preventing duplicate HWM adjustments from wallet activity.
-//   Fields: type (string: DEPOSIT | WITHDRAWAL), asset (string), amount (number),
-//           usdt_value (number), exchange_completed_at (timestamp),
-//           processedAt (timestamp)
+//   Fields: type (string: DEPOSIT | WITHDRAWAL), asset (string),
+//           amount (decimal string), usdt_value (decimal string),
+//           exchange_completed_at (timestamp), processedAt (timestamp)
 //
 // Document: paper_state/account
 //   Shadow Mode simulated account state managed by PaperAdapter via Admin SDK.
-//   Fields: equity_usdt (number), free_usdt (number), revision (int),
-//           updatedAt (timestamp)
+//   Fields: balances (map of asset -> decimal string),
+//           stop_orders (map of smart_order_id -> virtual stop record),
+//           revision (int), updatedAt (timestamp)
 //
 // =============================================================================
 

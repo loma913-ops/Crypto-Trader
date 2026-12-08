@@ -21,7 +21,7 @@ from core.strategies.indicators import (
 
 
 @dataclass(frozen=True)
-class KeltnerPrepared:
+class KeltnerBreakoutPrepared:
     """Precomputed trend EMA, channel EMA, channel ATR, and stop ATR series."""
 
     trend_emas: list[Decimal | None]
@@ -54,7 +54,7 @@ class KeltnerBreakoutStrategy:
     def common_config(self) -> StrategyCommonConfig:
         return self._common
 
-    def prepare(self, candles: Sequence[Candle]) -> KeltnerPrepared:
+    def prepare(self, candles: Sequence[Candle]) -> KeltnerBreakoutPrepared:
         closes = [c.close for c in candles]
         ch_atrs = compute_wilder_atr_series(candles, self._params.channel_atr_period)
         stop_atrs = (
@@ -62,7 +62,7 @@ class KeltnerBreakoutStrategy:
             if self._common.atr_period == self._params.channel_atr_period
             else compute_wilder_atr_series(candles, self._common.atr_period)
         )
-        return KeltnerPrepared(
+        return KeltnerBreakoutPrepared(
             trend_emas=compute_ema_series(closes, self._params.trend_ema_period),
             channel_emas=compute_ema_series(closes, self._params.channel_ema_period),
             channel_atrs=ch_atrs,
@@ -75,7 +75,7 @@ class KeltnerBreakoutStrategy:
         symbol: str,
         candles: Sequence[Candle],
         bar_index: int,
-        prepared: KeltnerPrepared,
+        prepared: KeltnerBreakoutPrepared,
         has_open_position: bool,
         cooldown_remaining_bars: int,
     ) -> EntryCandidate | None:
@@ -126,7 +126,7 @@ class KeltnerBreakoutStrategy:
         symbol: str,
         candles: Sequence[Candle],
         bar_index: int,
-        prepared: KeltnerPrepared,
+        prepared: KeltnerBreakoutPrepared,
         current_stop_price: Decimal,
         tick_size: Decimal,
     ) -> ExitSignal | RatchetSignal | None:

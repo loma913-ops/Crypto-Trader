@@ -16,6 +16,10 @@ class _StubPublicAdapter:
 
     def __init__(self, book: OrderBookTop) -> None:
         self._book = book
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
     def get_market_rules(self, symbols):
         return {
@@ -101,3 +105,27 @@ def test_paper_virtual_stop_intrabar_trigger_and_gap_fill() -> None:
     bals = adapter.get_balances()
     assert bals["BTC"].total == Decimal("0")
     assert adapter.get_wallet_activity(0, t1_ms) == []
+
+
+def test_paper_close_and_invalid_side_validation() -> None:
+    now = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    db = FakeFirestoreClient(clock_fn=lambda: now)
+    store = FirestoreStore(db, now_fn=lambda: now)
+    store.bootstrap_initial_state(
+        symbols=("BTC_USDT",),
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    paper_cfg = PaperConfig(
+        initial_capital_usdt=Decimal("400.00"),
+        taker_fee_pct=Decimal("0.002"),
+        slippage_pct=Decimal("0.002"),
+    )
+    book = OrderBookTop("BTC_USDT", Decimal("99900"), Decimal("1"), Decimal("100000"), Decimal("1"), 1700000000000)
+    pub = _StubPublicAdapter(book)
+    with PaperAdapter(pub, store, paper_cfg, "USDT", now_fn=lambda: now) as adapter:
+        with pytest.raises(ValueError, match="Unsupported order side"):
+            adapter.place_ioc_limit_order("BTC_USDT", "HOLD", Decimal("0.001"), Decimal("100000"), "bad1")
+        with pytest.raises(ValueError, match="Unsupported order side"):
+            adapter.create_stop_order("BTC_USDT", "HOLD", Decimal("0.001"), Decimal("95000"), "bad2")
+    assert pub.closed is True

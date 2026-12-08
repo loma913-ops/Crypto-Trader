@@ -9,7 +9,6 @@ import httpx
 import pytest
 
 from adapters.poloniex import (
-    ExchangeAPIError,
     PoloniexSpotAdapter,
     PrivateWriteBlockedError,
     sign_poloniex_request,
@@ -38,6 +37,7 @@ def _exchange_cfg() -> ExchangeConfig:
         private_rate_limit_burst=10,
         fee_estimate_pct=Decimal("0.002"),
         wallet_sync_lookback_seconds=3600,
+        orderbook_depth_limit=5,
     )
 
 
@@ -94,12 +94,18 @@ def test_private_writes_blocked_when_disabled() -> None:
 
 
 def test_private_endpoints_roundtrip_and_429_handling() -> None:
-    seen_requests: list[tuple[str, str, dict[str, str], str]] = []
+    seen_requests: list[tuple[str, str, dict[str, str], str, dict[str, str]]] = []
     calls = {"balances": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_requests.append(
-            (request.method, request.url.path, dict(request.headers), request.content.decode("utf-8"))
+            (
+                request.method,
+                request.url.path,
+                dict(request.headers),
+                request.content.decode("utf-8"),
+                dict(request.url.params),
+            )
         )
         if request.url.path == "/accounts/balances":
             calls["balances"] += 1
@@ -126,8 +132,8 @@ def test_private_endpoints_roundtrip_and_429_handling() -> None:
                             "txId": "dep_1",
                             "currency": "USDT",
                             "amount": "50.0",
-                            "status": "COMPLETED",
-                            "timestamp": 1700000001000,
+                            "status": "COMPLETE",
+                            "timestamp": 1700000001,
                         }
                     ],
                     "withdrawals": [],
@@ -167,7 +173,7 @@ def test_private_endpoints_roundtrip_and_429_handling() -> None:
                     "side": "SELL",
                     "quantity": "0.002",
                     "stopPrice": "49000",
-                    "state": "PENDING",
+                    "state": "PENDING_NEW",
                 },
             )
         return httpx.Response(404)
@@ -203,6 +209,11 @@ def test_private_endpoints_roundtrip_and_429_handling() -> None:
     acts = adapter.get_wallet_activity(1700000000000, 1700000010000)
     assert len(acts) == 1
     assert acts[0].tx_id == "dep_1"
+    assert acts[0].status == "COMPLETED"
+    assert acts[0].timestamp_ms == 1700000001000
+    wallet_req = next(r for r in seen_requests if r[1] == "/wallets/activity")
+    assert wallet_req[4]["start"] == "1700000000"
+    assert wallet_req[4]["end"] == "1700000010"
 
     fill = adapter.place_ioc_limit_order("BTC_USDT", "BUY", Decimal("0.002"), Decimal("50100"), "ent_1")
     assert fill.filled_qty == Decimal("0.002")
@@ -217,9 +228,10 @@ def test_private_endpoints_roundtrip_and_429_handling() -> None:
     fetched = adapter.get_stop_order("stp_2")
     assert fetched is not None
     assert fetched.stop_price == Decimal("49000")
+    assert fetched.state == "PENDING"
 
     # Verify required signing headers were attached.
-    _, _, hdrs, _ = seen_requests[-1]
+    _, _, hdrs, _, _ = seen_requests[-1]
     assert hdrs["key"] == "key123"
     assert hdrs["signaturemethod"] == "hmacSHA256"
     assert hdrs["signatureversion"] == "2"

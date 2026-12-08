@@ -100,12 +100,12 @@ def test_guardrails_and_holdout_verdicts() -> None:
     assert by_label["high_dd"].eligible is False
     assert by_label["valid"].eligible is True
 
-    assert classify_holdout_verdict(by_label["valid"], _summary("5", pf="1.2"), Decimal("-10")) == "PASS"
+    assert classify_holdout_verdict(by_label["valid"], _summary("5", pf="1.2"), Decimal("-10"), cfg.optimizer) == "PASS"
     assert (
-        classify_holdout_verdict(by_label["valid"], _summary("-2", dd="12", pf="0.9"), Decimal("-20"))
+        classify_holdout_verdict(by_label["valid"], _summary("-2", dd="12", pf="0.9"), Decimal("-20"), cfg.optimizer)
         == "CAUTION (DEFENSIVE_ONLY)"
     )
     assert (
-        classify_holdout_verdict(by_label["low_trades"], _summary("10", pf="1.5"), Decimal("-10"))
+        classify_holdout_verdict(by_label["low_trades"], _summary("10", pf="1.5"), Decimal("-10"), cfg.optimizer)
         == "FAIL (NO_ROBUST_PLATEAU)"
     )

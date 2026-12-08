@@ -14,7 +14,8 @@ from xml.etree.ElementTree import Element
 from defusedxml import ElementTree as DefusedET
 import httpx
 
-from config import NewsConfig
+from config import ConfigError, NewsConfig
+from ops.clock import utc_now
 from ops.rate_limit import TokenBucketRateLimiter, parse_retry_after
 
 
@@ -48,10 +49,6 @@ class NewsFetchResult:
         ok = len(self.successful_feeds)
         fail = len(self.failed_feeds)
         return f"ok={ok},failed={fail}"
-
-
-def _utc_now() -> datetime:
-    return datetime.now(tz=timezone.utc)
 
 
 def _local_tag(tag: str) -> str:
@@ -102,7 +99,6 @@ def _child_text(elem: Element, names: Iterable[str]) -> str | None:
 def parse_feed_items(
     xml_text: str,
     *,
-    source_name: str,
     max_headline_chars: int,
 ) -> list[tuple[str, str, datetime]]:
     """Safely parse RSS 2.0 or Atom XML into (title, summary, published_at_utc) tuples."""
@@ -147,7 +143,7 @@ class NewsFetcher:
         http_client: httpx.Client | None = None,
         rate_limiter: TokenBucketRateLimiter | None = None,
         sleeper: Callable[[float], None] = time.sleep,
-        now_fn: Callable[[], datetime] = _utc_now,
+        now_fn: Callable[[], datetime] = utc_now,
     ) -> None:
         self._config = config
         self._owns_client = http_client is None
@@ -167,12 +163,19 @@ class NewsFetcher:
         if self._owns_client:
             self._client.close()
 
+    def __enter__(self) -> NewsFetcher:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
     def _fetch_single_feed(self, url: str) -> str:
         self._rate_limiter.acquire()
         resp = self._client.get(url)
         if resp.status_code == 429:
             retry_after = parse_retry_after(resp.headers.get("Retry-After"))
-            self._rate_limiter.penalize(retry_after or 2.0)
+            cooldown = retry_after if retry_after is not None else self._config.rate_limit_429_cooldown_seconds
+            self._rate_limiter.penalize(cooldown)
             raise RuntimeError(f"HTTP 429 rate limited on {url}")
         if resp.status_code >= 400:
             raise RuntimeError(f"HTTP {resp.status_code} on {url}")
@@ -183,7 +186,10 @@ class NewsFetcher:
         now = self._now_fn()
         cutoff = now - timedelta(hours=self._config.lookback_hours)
 
-        asset_kws = self._config.asset_keywords.get(base_asset.upper(), (base_asset,))
+        norm_asset = base_asset.upper()
+        asset_kws = self._config.asset_keywords.get(norm_asset)
+        if asset_kws is None:
+            raise ConfigError(f"Missing news.asset_keywords configuration for asset {norm_asset!r}")
         all_keywords = list(dict.fromkeys([*asset_kws, *self._config.global_keywords]))
         patterns = _compile_keyword_patterns(all_keywords)
 
@@ -196,7 +202,6 @@ class NewsFetcher:
                 xml_text = self._fetch_single_feed(feed.url)
                 parsed = parse_feed_items(
                     xml_text,
-                    source_name=feed.name,
                     max_headline_chars=self._config.max_headline_chars,
                 )
                 successful.append(feed.name)

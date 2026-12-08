@@ -185,6 +185,16 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
     handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/flatten"))
     m_flt = re.search(r"/flatten confirm ([0-9a-f]+)", sent[-1][1])
     assert m_flt is not None
-    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/flatten confirm {m_flt.group(1)}"))
+    assert handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/flatten confirm {m_flt.group(1)}"))[0] == 200
     assert adapter.sold == ["BTC_USDT"]
     assert store.load_runtime_config().halted is True
+
+    # Non-ASCII nonce on /flatten confirm must return clean invalid-nonce reply instead of crashing.
+    handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/flatten"))
+    status_non_ascii, _ = handler.handle_request(
+        method="POST",
+        headers=hdrs,
+        raw_body=_msg_body("/flatten confirm non_ascii_\u00e9"),
+    )
+    assert status_non_ascii == 200
+    assert "Invalid or missing flatten confirmation nonce" in sent[-1][1]

@@ -16,7 +16,7 @@ from adapters.base import CurrencyHealth, MarketRules
 from config import LlmConfig
 from core.strategies.base import EntryCandidate
 from llm.news_fetcher import NewsFetchResult
-from ops.rate_limit import TokenBucketRateLimiter
+from ops.rate_limit import TokenBucketRateLimiter, compute_backoff_delay
 
 
 _SYSTEM_INSTRUCTION = """You are a conservative risk-veto gate for an automated spot-only crypto trading system on Poloniex.
@@ -244,9 +244,10 @@ class LlmVetoGate:
             except Exception as exc:
                 last_error = str(exc)
                 if attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)

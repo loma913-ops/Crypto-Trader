@@ -25,7 +25,7 @@ from adapters.base import (
     WalletActivity,
 )
 from config import ExchangeConfig
-from ops.rate_limit import TokenBucketRateLimiter, parse_retry_after
+from ops.rate_limit import TokenBucketRateLimiter, compute_backoff_delay, parse_retry_after
 
 
 class ExchangeAPIError(RuntimeError):
@@ -48,6 +48,13 @@ def _to_decimal(value: Any, field_name: str) -> Decimal:
 
 def _default_clock_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _validate_order_side(side: str) -> str:
+    norm_side = side.strip().upper()
+    if norm_side not in {"BUY", "SELL"}:
+        raise ValueError(f"Unsupported order side: {side!r}")
+    return norm_side
 
 
 def sign_poloniex_request(
@@ -135,6 +142,11 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         self._sleeper = sleeper
         self._clock_ms = clock_ms
 
+    @property
+    def allow_private_writes(self) -> bool:
+        """Return whether private exchange writes are permitted."""
+        return self._allow_private_writes
+
     def close(self) -> None:
         """Close the underlying HTTP client if owned by this adapter."""
         if self._owns_client:
@@ -156,9 +168,10 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             except httpx.TransportError as exc:
                 last_error_msg = str(exc)
                 if attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)
@@ -168,10 +181,11 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             if resp.status_code == 429:
                 last_error_msg = f"Poloniex HTTP 429 on GET {path}: {resp.text[:200]}"
                 retry_after = parse_retry_after(resp.headers.get("Retry-After"))
-                backoff = self._config.retry_backoff_seconds * (2**attempt)
-                delay = min(
+                delay = compute_backoff_delay(
+                    attempt,
+                    self._config.retry_backoff_seconds,
                     self._config.max_retry_delay_seconds,
-                    max(backoff, retry_after or 0.0),
+                    retry_after_seconds=retry_after,
                 )
                 self._rate_limiter.penalize(delay)
                 if attempt + 1 < attempts:
@@ -181,9 +195,10 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             if resp.status_code >= 500:
                 last_error_msg = f"Poloniex HTTP {resp.status_code} on GET {path}: {resp.text[:200]}"
                 if attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)
@@ -260,9 +275,10 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             except httpx.TransportError as exc:
                 last_error_msg = str(exc)
                 if allow_transient_retry and attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)
@@ -272,10 +288,11 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             if resp.status_code == 429:
                 last_error_msg = f"Poloniex HTTP 429 on {norm_method} {path}: {resp.text[:200]}"
                 retry_after = parse_retry_after(resp.headers.get("Retry-After"))
-                backoff = self._config.retry_backoff_seconds * (2**attempt)
-                delay = min(
+                delay = compute_backoff_delay(
+                    attempt,
+                    self._config.retry_backoff_seconds,
                     self._config.max_retry_delay_seconds,
-                    max(backoff, retry_after or 0.0),
+                    retry_after_seconds=retry_after,
                 )
                 self._private_rate_limiter.penalize(delay)
                 if attempt + 1 < attempts:
@@ -287,9 +304,10 @@ class PoloniexSpotAdapter(ExchangeAdapter):
                     f"Poloniex HTTP {resp.status_code} on {norm_method} {path}: {resp.text[:200]}"
                 )
                 if allow_transient_retry and attempt + 1 < attempts:
-                    delay = min(
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
                         self._config.max_retry_delay_seconds,
-                        self._config.retry_backoff_seconds * (2**attempt),
                     )
                     if delay > 0:
                         self._sleeper(delay)
@@ -355,11 +373,14 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             coin = str(item.get("coin", "")).upper()
             if coin not in target_set:
                 continue
+            if "tradeEnable" not in item:
+                raise ExchangeAPIError(f"Missing 'tradeEnable' field in /v2/currencies for {coin}")
             networks = item.get("networkList") or []
             deposit_ok = any(bool(n.get("depositEnable", False)) for n in networks)
             withdraw_ok = any(bool(n.get("withdrawalEnable", False)) for n in networks)
-            trading_ok = bool(item.get("tradingEnable", True))
-            state = "NORMAL" if trading_ok else "DISABLED"
+            delisted = bool(item.get("delisted", False))
+            trading_ok = bool(item["tradeEnable"]) and not delisted
+            state = "DELISTED" if delisted else ("NORMAL" if trading_ok else "DISABLED")
             health[coin] = CurrencyHealth(
                 asset=coin,
                 deposit_enabled=deposit_ok,
@@ -401,7 +422,10 @@ class PoloniexSpotAdapter(ExchangeAdapter):
 
     def get_orderbook_top(self, symbol: str) -> OrderBookTop:
         """Fetch best bid, best ask, and top-of-book depth."""
-        payload = self._get_json(f"/markets/{symbol}/orderBook", params={"limit": 5})
+        payload = self._get_json(
+            f"/markets/{symbol}/orderBook",
+            params={"limit": self._config.orderbook_depth_limit},
+        )
         bids = payload.get("bids") or []
         asks = payload.get("asks") or []
         if len(bids) < 2 or len(asks) < 2:
@@ -445,11 +469,11 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         return balances
 
     def get_wallet_activity(self, start_time_ms: int, end_time_ms: int) -> list[WalletActivity]:
-        """Fetch completed deposits and withdrawals via GET /wallets/activity."""
+        """Fetch completed deposits and withdrawals via GET /wallets/activity (Unix seconds query)."""
         payload = self._private_request(
             "GET",
             "/wallets/activity",
-            params={"start": str(start_time_ms), "end": str(end_time_ms)},
+            params={"start": str(start_time_ms // 1000), "end": str(end_time_ms // 1000)},
             is_write=False,
         )
         if not isinstance(payload, dict):
@@ -459,13 +483,15 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         for activity_type, key in (("DEPOSIT", "deposits"), ("WITHDRAWAL", "withdrawals")):
             rows = payload.get(key) or []
             for idx, item in enumerate(rows):
-                status = str(item.get("status", "")).upper()
+                raw_status = str(item.get("status", "")).upper()
+                status = "COMPLETED" if raw_status == "COMPLETE" else raw_status
                 tx_id = str(item.get("txId") or item.get("id") or f"{activity_type}_{idx}_{item.get('timestamp', 0)}")
                 asset = str(item.get("currency") or item.get("coin") or "").upper()
                 if not asset:
                     continue
                 amount = _to_decimal(item.get("amount", "0"), f"wallet.{tx_id}.amount")
-                ts_ms = int(item.get("timestamp") or item.get("createTime") or item.get("updateTime") or 0)
+                raw_ts = int(item.get("timestamp") or item.get("createTime") or item.get("updateTime") or 0)
+                ts_ms = raw_ts * 1000 if 0 < raw_ts < 10_000_000_000 else raw_ts
                 activities.append(
                     WalletActivity(
                         tx_id=tx_id,
@@ -523,7 +549,7 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         client_order_id: str,
     ) -> OrderFill:
         """Submit a marketable LIMIT IOC order via POST /orders and resolve exact fills."""
-        norm_side = side.upper()
+        norm_side = _validate_order_side(side)
         payload = {
             "symbol": symbol,
             "side": norm_side,
@@ -546,8 +572,8 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         quantity: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        """Submit an urgent MARKET order via POST /orders."""
-        norm_side = side.upper()
+        """Submit an urgent MARKET order via POST /orders (BUY uses quote amount; SELL uses base quantity)."""
+        norm_side = _validate_order_side(side)
         payload: dict[str, Any] = {
             "symbol": symbol,
             "side": norm_side,
@@ -575,6 +601,8 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         )
         fee_raw = item.get("fee")
         fee_usdt = _to_decimal(fee_raw, "stop.fee") if fee_raw not in (None, "") else None
+        raw_state = str(item.get("state") or "PENDING").upper()
+        state = "PENDING" if raw_state == "PENDING_NEW" else raw_state
         return StopOrder(
             smart_order_id=str(item.get("id") or ""),
             client_order_id=str(item.get("clientOrderId") or ""),
@@ -582,7 +610,7 @@ class PoloniexSpotAdapter(ExchangeAdapter):
             side=str(item.get("side") or fallback_side).upper(),
             quantity=_to_decimal(item.get("quantity", "0") or "0", "stop.quantity"),
             stop_price=_to_decimal(item.get("stopPrice", "0") or "0", "stop.stopPrice"),
-            state=str(item.get("state") or "PENDING").upper(),
+            state=state,
             fill_price=fill_price,
             fee_usdt=fee_usdt,
         )
@@ -596,7 +624,7 @@ class PoloniexSpotAdapter(ExchangeAdapter):
         client_order_id: str,
     ) -> StopOrder:
         """Create a protective STOP Smart Order via POST /smartorders."""
-        norm_side = side.upper()
+        norm_side = _validate_order_side(side)
         payload = {
             "symbol": symbol,
             "side": norm_side,

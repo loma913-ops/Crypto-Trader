@@ -39,6 +39,10 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
     assert snap.portfolio.equity_usdt == Decimal("400.00")
     assert isinstance(snap.portfolio.daily_baseline_at, datetime)
 
+    rt_only, pf_only = store.load_runtime_and_portfolio()
+    assert rt_only == snap.runtime
+    assert pf_only == snap.portfolio
+
     # Lease lock acquisition + contention + expiry takeover.
     lock1 = store.acquire_lock("holder_a", 300)
     with pytest.raises(LockAcquisitionError):
@@ -110,6 +114,6 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
             latency_ms=250,
         )
     )
-    stats = store.get_llm_decision_stats(recent_limit=3)
+    stats = store.get_llm_decision_stats(recent_limit=3, sample_limit=50)
     assert stats.total_sampled == 1
     assert stats.veto_count == 1

@@ -14,6 +14,7 @@ FUNCTIONS_DIR = REPO_ROOT / "functions"
 if str(FUNCTIONS_DIR) not in sys.path:
     sys.path.insert(0, str(FUNCTIONS_DIR))
 
+from adapters.base import split_symbol  # noqa: E402
 from adapters.poloniex import PoloniexSpotAdapter  # noqa: E402
 from config import load_config  # noqa: E402
 from ops.secrets import load_exchange_secrets  # noqa: E402
@@ -28,7 +29,6 @@ def main() -> None:
 
     cfg = load_config(REPO_ROOT / "config" / "agent_config.toml")
     ex_secrets = load_exchange_secrets(cfg.firebase.exchange_secret_name, required=True)
-    assert ex_secrets is not None
 
     with PoloniexSpotAdapter(
         cfg.exchange,
@@ -46,16 +46,26 @@ def main() -> None:
         activities = adapter.get_wallet_activity(start_ms, end_ms)
 
         quote = cfg.exchange.quote_currency.upper()
+        allowed_assets = {quote, *(split_symbol(s, quote)[0] for s in cfg.exchange.watchlist)}
         net_cashflow_usdt = Decimal("0")
         for act in activities:
             if act.status.upper() != "COMPLETED":
                 continue
-            if act.asset.upper() == quote:
+            act_asset = act.asset.upper()
+            if act_asset not in allowed_assets:
+                print(
+                    f"  Skipping non-watchlist cashflow {act.tx_id} ({act_asset} {act.amount}) from HWM delta."
+                )
+                continue
+            if act_asset == quote:
                 val = act.amount
             else:
-                pair = f"{act.asset.upper()}_{quote}"
+                pair = f"{act_asset}_{quote}"
                 candles = adapter.get_candles(pair, cfg.exchange.candle_interval, 1)
-                val = act.amount * (candles[-1].close if candles else Decimal("0"))
+                if not candles:
+                    print(f"  Warning: no candle price for {pair}; skipping cashflow {act.tx_id}.")
+                    continue
+                val = act.amount * candles[-1].close
             if act.activity_type == "DEPOSIT":
                 net_cashflow_usdt += val
             elif act.activity_type == "WITHDRAWAL":

@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Sequence
 
+from adapters.base import Candle, MarketRules
 from backtest.fetch_candles import load_cached_candles, load_cached_market_rules
 from backtest.run_backtest import (
     BacktestSummary,
@@ -64,7 +65,9 @@ def score_evaluations(
 
     ret_scores = _normalize_metric([e.summary.total_return_pct for e in evaluations])
     cal_scores = _normalize_metric([e.summary.calmar_ratio for e in evaluations])
-    pf_scores = _normalize_metric([min(e.summary.profit_factor, Decimal("5")) for e in evaluations])
+    pf_scores = _normalize_metric(
+        [min(e.summary.profit_factor, cmp_cfg.profit_factor_cap) for e in evaluations]
+    )
     oos_ret_scores = _normalize_metric([e.oos_avg_return_pct for e in evaluations])
     oos_pos_scores = _normalize_metric([e.oos_positive_ratio for e in evaluations])
 
@@ -87,8 +90,8 @@ def evaluate_strategy_fairly(
     label: str,
     strategy: TradingStrategy,
     cfg: AgentConfig,
-    candles_by_symbol: dict[str, list],
-    market_rules: dict[str, object],
+    candles_by_symbol: dict[str, list[Candle]],
+    market_rules: dict[str, MarketRules],
     aligned_start_bar: int,
     total_bars: int,
 ) -> StrategyEvaluation:
@@ -222,7 +225,7 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars",
         f"- **Scorecard Weights:** Return `{cfg.comparison.weight_total_return}`, Calmar `{cfg.comparison.weight_calmar}`, PF `{cfg.comparison.weight_profit_factor}`, Rolling Avg Return `{cfg.comparison.weight_oos_avg_return}`, Rolling Positive Ratio `{cfg.comparison.weight_oos_positive_ratio}`",
         "",
-        "> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, whereas `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and `ichimoku` are evaluated on literature defaults. Always verify blind walk-forward performance in `reports/stage1_summary.md` and slippage sensitivity below.",
+        f"> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, whereas `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and `ichimoku` are evaluated on literature defaults. Always verify blind walk-forward performance in `{cfg.backtest.report_path}` and slippage sensitivity below.",
         "",
         "## 1. Head-to-Head Configured Strategies (Next-Bar-Open)",
         "",
@@ -250,13 +253,13 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         )
     lines.append(
         f"| B&H | `equal_weight_buy_hold` | N/A | {bh.basket_return_pct:+.2f}% | N/A | "
-        f"{bh.basket_max_drawdown_pct:.2f}% | N/A | 4 | N/A | N/A | N/A | N/A | N/A | N/A |"
+        f"{bh.basket_max_drawdown_pct:.2f}% | N/A | {len(cfg.exchange.watchlist)} | N/A | N/A | N/A | N/A | N/A | N/A |"
     )
 
     # Slippage Stress Test Table
     lines.extend([
         "",
-        "## 2. Slippage Sensitivity Stress Test (Fixed 0.20% Taker Fee)",
+        f"## 2. Slippage Sensitivity Stress Test (Fixed {cfg.backtest.taker_fee_pct * 100:.2f}% Taker Fee)",
         "",
         "| Strategy | "
         + " | ".join(f"Slip {s * 100:.1f}%/leg" for s in cfg.comparison.stress_slippage_levels)
@@ -329,7 +332,7 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         f"- **Highest-Scoring Configured Strategy:** `{winner.evaluation.label}` "
         f"(Score `{winner.composite_score:.1f}/100`, Return `{winner.evaluation.summary.total_return_pct:+.2f}%`, "
         f"MaxDD `{winner.evaluation.summary.max_drawdown_pct:.2f}%`, PF `{winner.evaluation.summary.profit_factor:.2f}`).",
-        f"- **Benchmark Context:** Equal-weight Buy & Hold across the 4 pairs returned `{bh.basket_return_pct:+.2f}%` "
+        f"- **Benchmark Context:** Equal-weight Buy & Hold across the {len(cfg.exchange.watchlist)} pairs returned `{bh.basket_return_pct:+.2f}%` "
         f"with `{bh.basket_max_drawdown_pct:.2f}%` MaxDD over the exact same window.",
         "- **How to Switch Active Strategy:** Set `strategy.active_strategy` in `config/agent_config.toml` and re-run `uv run pytest` and `uv run python -m backtest.run_backtest`.",
     ])

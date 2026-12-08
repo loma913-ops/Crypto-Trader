@@ -1,4 +1,4 @@
-"""Paginated Poloniex 4-hour OHLCV candle and market-rules downloader."""
+"""Paginated Poloniex OHLCV candle and market-rules downloader."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def count_candle_gaps(candles: list[Candle], interval_seconds: int) -> int:
 
 
 def download_all(cfg: AgentConfig | None = None) -> Path:
-    """Download market rules and 2+ years of 4h candles into the local cache."""
+    """Download market rules and configured history of candles into the local cache."""
     config = cfg or load_config()
     out_dir = Path(config.backtest.candles_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

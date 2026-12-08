@@ -3,8 +3,12 @@ name = "poloniex"
 base_url = "https://api.poloniex.com"
 quote_currency = "USDT"
 watchlist = ["BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT"]
+# Supported Poloniex candle intervals: MINUTE_1, MINUTE_5, MINUTE_10, MINUTE_15, MINUTE_30,
+# HOUR_1, HOUR_2, HOUR_4, HOUR_6, HOUR_12, DAY_1, DAY_3, WEEK_1.
+# Changing candle_interval automatically updates candle_interval_seconds, backtest/comparison/optimizer
+# candle caches, CAGR scaling, cooldown durations, and walk-forward bar counts.
+# Remember to also update firebase.schedule_cron to match the new interval.
 candle_interval = "HOUR_4"
-candle_interval_seconds = 14400
 request_timeout_seconds = 15
 max_retries = 3
 retry_backoff_seconds = 1.0
@@ -85,6 +89,9 @@ smart_order_retry_delay_seconds = 0.5
 
 [firebase]
 region = "europe-west4"
+# Align with exchange.candle_interval
+# HOUR_1 = "1 * * * *"
+# HOUR_4 = "1 0,4,8,12,16,20 * * *"
 schedule_cron = "1 0,4,8,12,16,20 * * *"
 schedule_timezone = "UTC"
 max_instances = 1
@@ -172,9 +179,9 @@ slippage_pct = "0.002"
 history_days = 820
 candles_dir = "data/candles"
 report_path = "reports/strategy_backtest_summary.md"
-walk_forward_train_bars = 1080
-walk_forward_test_bars = 540
-walk_forward_step_bars = 540
+walk_forward_train_days = 180
+walk_forward_test_days = 90
+walk_forward_step_days = 90
 sensitivity_entry_lookbacks = [15, 20, 30]
 sensitivity_exit_lookbacks = [8, 10, 15]
 sensitivity_atr_multipliers = ["2.0", "2.5", "3.0"]

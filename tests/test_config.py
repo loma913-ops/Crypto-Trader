@@ -11,8 +11,11 @@ def test_load_default_config_succeeds() -> None:
     cfg = load_config()
     assert cfg.exchange.name == "poloniex"
     assert cfg.exchange.watchlist == ("BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT")
+    assert cfg.exchange.candle_interval == "HOUR_1"
+    assert cfg.exchange.candle_interval_seconds == 3600
     assert cfg.strategy.active_strategy == "supertrend_rsi"
     assert cfg.firebase.region == "europe-west4"
+    assert cfg.firebase.schedule_cron == "1 * * * *"
     assert cfg.firebase.max_instances == 1
     assert cfg.paper.initial_capital_usdt == Decimal("400.00")
     assert cfg.llm.model_id == "gemini-3.8-flash"
@@ -34,6 +37,12 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.risk.risk_per_trade_pct == Decimal("0.010")
     assert cfg.backtest.initial_capital_usdt == Decimal("400.00")
     assert cfg.backtest.report_path == "reports/strategy_backtest_summary.md"
+    assert cfg.backtest.walk_forward_train_days == 180
+    assert cfg.backtest.walk_forward_test_days == 90
+    assert cfg.backtest.walk_forward_step_days == 90
+    assert cfg.backtest.walk_forward_train_bars == 4320
+    assert cfg.backtest.walk_forward_test_bars == 2160
+    assert cfg.backtest.walk_forward_step_bars == 2160
     assert cfg.backtest.no_loss_profit_factor_cap == Decimal("999.99")
     assert cfg.backtest.sensitivity_top_n == 5
     assert cfg.backtest.min_viable_canary_trades == 5
@@ -144,3 +153,34 @@ def test_extended_fail_fast_config_invariants(tmp_path: Path) -> None:
         bad_file.write_text(raw_toml.replace(old, new, 1), encoding="utf-8")
         with pytest.raises(ConfigError, match=pattern):
             load_config(bad_file)
+
+
+def test_timeframe_switch_derives_seconds_and_walk_forward_bars(tmp_path: Path) -> None:
+    raw_toml = Path("config/agent_config.toml").read_text(encoding="utf-8")
+
+    h4_file = tmp_path / "h4.toml"
+    h4_file.write_text(raw_toml.replace('candle_interval = "HOUR_1"', 'candle_interval = "HOUR_4"'), encoding="utf-8")
+    h4_cfg = load_config(h4_file)
+    assert h4_cfg.exchange.candle_interval == "HOUR_4"
+    assert h4_cfg.exchange.candle_interval_seconds == 14400
+    assert h4_cfg.backtest.walk_forward_train_bars == 1080
+    assert h4_cfg.backtest.walk_forward_test_bars == 540
+    assert h4_cfg.backtest.walk_forward_step_bars == 540
+
+    bad_interval = tmp_path / "bad_interval.toml"
+    bad_interval.write_text(
+        raw_toml.replace('candle_interval = "HOUR_1"', 'candle_interval = "HOUR_3"'), encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="exchange.candle_interval"):
+        load_config(bad_interval)
+
+    mismatch = tmp_path / "mismatch_seconds.toml"
+    mismatch.write_text(
+        raw_toml.replace(
+            'candle_interval = "HOUR_1"',
+            'candle_interval = "HOUR_1"\ncandle_interval_seconds = 14400',
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="candle_interval_seconds"):
+        load_config(mismatch)

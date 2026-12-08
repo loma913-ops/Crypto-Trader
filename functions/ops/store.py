@@ -173,7 +173,7 @@ class PositionEventDoc:
 
 @dataclass(frozen=True)
 class CycleRecordDoc:
-    """4-hour evaluation audit record stored in cycles/{cycle_id}."""
+    """Cycle evaluation audit record stored in cycles/{cycle_id}."""
 
     cycle_id: str
     strategy_name: str
@@ -888,7 +888,7 @@ class FirestoreStore:
         return bool(self._run_tx(_tx_body))
 
     def save_cycle(self, record: CycleRecordDoc) -> None:
-        """Persist an immutable 4-hour cycle audit record in cycles/{cycle_id}."""
+        """Persist an immutable cycle audit record in cycles/{cycle_id}."""
         self._db.collection("cycles").document(record.cycle_id).set(
             {
                 "strategy_name": record.strategy_name,

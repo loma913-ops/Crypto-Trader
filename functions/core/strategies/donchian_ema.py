@@ -31,7 +31,7 @@ class DonchianEmaPrepared:
 
 
 class DonchianEmaStrategy:
-    """4-hour Donchian channel breakout filtered by trend EMA with ATR trailing stops."""
+    """Spot Donchian channel breakout filtered by trend EMA with ATR trailing stops."""
 
     def __init__(self, params: DonchianEmaConfig, common: StrategyCommonConfig) -> None:
         self._params = params

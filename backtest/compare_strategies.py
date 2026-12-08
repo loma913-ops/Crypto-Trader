@@ -216,6 +216,7 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         "# Trading Strategy Comparison Report",
         "",
         f"- **Generated:** {generated_at}",
+        f"- **Timeframe:** `{cfg.exchange.candle_interval}` ({cfg.exchange.candle_interval_seconds}s)",
         f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation",
         f"- **Aligned Evaluation Window:** {start_dt} to {end_dt} ({total_bars - aligned_start_bar} bars, common warmup={aligned_start_bar}, candle gaps={gaps_detected})",
         f"- **Watchlist:** {', '.join(cfg.exchange.watchlist)}",

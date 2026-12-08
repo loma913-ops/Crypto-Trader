@@ -125,7 +125,7 @@ class PaperAdapter(ExchangeAdapter):
         self,
         candles_by_symbol: dict[str, list[Candle]],
     ) -> list[StopOrder]:
-        """Check closed 4h candles against PENDING virtual stops and settle any intrabar hits."""
+        """Check closed candles against PENDING virtual stops and settle any intrabar hits."""
         slip_rate = self._paper_cfg.slippage_pct
         fee_rate = self._paper_cfg.taker_fee_pct
 

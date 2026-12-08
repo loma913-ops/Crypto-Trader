@@ -1,4 +1,4 @@
-"""Strategy-agnostic 4-hour trading cycle orchestrator and emergency flatten executor."""
+"""Strategy-agnostic trading cycle orchestrator and emergency flatten executor."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _client_order_id(prefix: str, symbol: str) -> str:
 
 @dataclass(frozen=True)
 class CycleExecutionResult:
-    """Summary of a completed 4-hour trading cycle execution."""
+    """Summary of a completed trading cycle execution."""
 
     cycle_id: str
     strategy_name: str
@@ -102,7 +102,7 @@ def run_trading_cycle(
     sleeper: Callable[[float], None] = time.sleep,
     perf_counter: Callable[[], float] = time.perf_counter,
 ) -> CycleExecutionResult:
-    """Execute one complete, lock-protected 4-hour trading evaluation cycle."""
+    """Execute one complete, lock-protected trading evaluation cycle."""
     start_perf = perf_counter()
     now = now_fn()
     cycle_id = f"cyc_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"

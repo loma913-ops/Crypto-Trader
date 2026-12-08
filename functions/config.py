@@ -23,6 +23,21 @@ REGISTERED_STRATEGIES: tuple[str, ...] = (
 VALID_STRATEGIES = frozenset(REGISTERED_STRATEGIES)
 VALID_FIREBASE_MEMORY_MB = frozenset({128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768})
 VALID_POLONIEX_ORDERBOOK_LIMITS = frozenset({5, 10, 20, 50, 100, 150})
+POLONIEX_CANDLE_INTERVAL_SECONDS: dict[str, int] = {
+    "MINUTE_1": 60,
+    "MINUTE_5": 300,
+    "MINUTE_10": 600,
+    "MINUTE_15": 900,
+    "MINUTE_30": 1800,
+    "HOUR_1": 3600,
+    "HOUR_2": 7200,
+    "HOUR_4": 14400,
+    "HOUR_6": 21600,
+    "HOUR_12": 43200,
+    "DAY_1": 86400,
+    "DAY_3": 259200,
+    "WEEK_1": 604800,
+}
 
 
 class ConfigError(ValueError):
@@ -178,6 +193,9 @@ class BacktestConfig:
     history_days: int
     candles_dir: str
     report_path: str
+    walk_forward_train_days: int
+    walk_forward_test_days: int
+    walk_forward_step_days: int
     walk_forward_train_bars: int
     walk_forward_test_bars: int
     walk_forward_step_bars: int
@@ -665,13 +683,28 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             f"got {orderbook_depth_limit}"
         )
 
+    candle_interval = _req_str(ex_tbl, "exchange", "candle_interval")
+    if candle_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+        raise ConfigError(
+            f"exchange.candle_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+            f"got {candle_interval!r}"
+        )
+    candle_interval_seconds = POLONIEX_CANDLE_INTERVAL_SECONDS[candle_interval]
+    if "candle_interval_seconds" in ex_tbl:
+        explicit_interval_seconds = _req_int(ex_tbl, "exchange", "candle_interval_seconds", min_val=60)
+        if explicit_interval_seconds != candle_interval_seconds:
+            raise ConfigError(
+                f"exchange.candle_interval_seconds ({explicit_interval_seconds}) does not match "
+                f"exchange.candle_interval {candle_interval!r} ({candle_interval_seconds}s)"
+            )
+
     exchange = ExchangeConfig(
         name=_req_str(ex_tbl, "exchange", "name"),
         base_url=_req_url(ex_tbl, "exchange", "base_url").rstrip("/"),
         quote_currency=quote_currency,
         watchlist=watchlist,
-        candle_interval=_req_str(ex_tbl, "exchange", "candle_interval"),
-        candle_interval_seconds=_req_int(ex_tbl, "exchange", "candle_interval_seconds", min_val=60),
+        candle_interval=candle_interval,
+        candle_interval_seconds=candle_interval_seconds,
         request_timeout_seconds=_req_int(ex_tbl, "exchange", "request_timeout_seconds", min_val=1),
         max_retries=_req_int(ex_tbl, "exchange", "max_retries", min_val=0),
         retry_backoff_seconds=ex_retry_backoff,
@@ -944,6 +977,28 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         llm_stats_sample_limit=llm_stats_sample_limit,
     )
 
+    wf_train_days = _req_int(bt_tbl, "backtest", "walk_forward_train_days", min_val=1)
+    wf_test_days = _req_int(bt_tbl, "backtest", "walk_forward_test_days", min_val=1)
+    wf_step_days = _req_int(bt_tbl, "backtest", "walk_forward_step_days", min_val=1)
+    wf_train_bars = (wf_train_days * 86_400) // candle_interval_seconds
+    wf_test_bars = (wf_test_days * 86_400) // candle_interval_seconds
+    wf_step_bars = (wf_step_days * 86_400) // candle_interval_seconds
+    if wf_train_bars < 50:
+        raise ConfigError(
+            f"backtest.walk_forward_train_days ({wf_train_days}) yields {wf_train_bars} bars at "
+            f"{candle_interval}; require at least 50 bars"
+        )
+    if wf_test_bars < 20:
+        raise ConfigError(
+            f"backtest.walk_forward_test_days ({wf_test_days}) yields {wf_test_bars} bars at "
+            f"{candle_interval}; require at least 20 bars"
+        )
+    if wf_step_bars < 10:
+        raise ConfigError(
+            f"backtest.walk_forward_step_days ({wf_step_days}) yields {wf_step_bars} bars at "
+            f"{candle_interval}; require at least 10 bars"
+        )
+
     backtest = BacktestConfig(
         initial_capital_usdt=_req_decimal(bt_tbl, "backtest", "initial_capital_usdt", gt=Decimal("0")),
         taker_fee_pct=_req_decimal(bt_tbl, "backtest", "taker_fee_pct", ge=Decimal("0"), lt=Decimal("0.1")),
@@ -951,9 +1006,12 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         history_days=_req_int(bt_tbl, "backtest", "history_days", min_val=30),
         candles_dir=_req_str(bt_tbl, "backtest", "candles_dir"),
         report_path=_req_str(bt_tbl, "backtest", "report_path"),
-        walk_forward_train_bars=_req_int(bt_tbl, "backtest", "walk_forward_train_bars", min_val=50),
-        walk_forward_test_bars=_req_int(bt_tbl, "backtest", "walk_forward_test_bars", min_val=20),
-        walk_forward_step_bars=_req_int(bt_tbl, "backtest", "walk_forward_step_bars", min_val=10),
+        walk_forward_train_days=wf_train_days,
+        walk_forward_test_days=wf_test_days,
+        walk_forward_step_days=wf_step_days,
+        walk_forward_train_bars=wf_train_bars,
+        walk_forward_test_bars=wf_test_bars,
+        walk_forward_step_bars=wf_step_bars,
         sensitivity_entry_lookbacks=_req_int_list(bt_tbl, "backtest", "sensitivity_entry_lookbacks", min_val=2),
         sensitivity_exit_lookbacks=_req_int_list(bt_tbl, "backtest", "sensitivity_exit_lookbacks", min_val=2),
         sensitivity_atr_multipliers=_req_decimal_list(bt_tbl, "backtest", "sensitivity_atr_multipliers", gt=Decimal("0")),

@@ -1,6 +1,6 @@
 # Autonomous Spot Crypto Trading Agent
 
-A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable 4-hour trend-following strategies on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
+A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable 4-hour trend-following strategies (configurable via `config/agent_config.toml`) on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
 
 ## Table of Contents
 
@@ -25,7 +25,7 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 
 ```mermaid
 flowchart TD
-    CS["Cloud Scheduler (4h UTC Cron)"] --> LOOP["functions/main.py: trading_cycle"]
+    CS["Cloud Scheduler (Configured UTC Cron)"] --> LOOP["functions/main.py: trading_cycle"]
     TG_USER["Operator (Telegram App)"] -->|"Webhook + Secret Token"| TG_FN["functions/main.py: telegram_webhook"]
 
     subgraph CORE["Cloud Run Functions 2nd Gen (python313, europe-west4)"]
@@ -70,7 +70,7 @@ Crypto-Trader/
 │   │   └── paper.py                    # Conservative Firestore-backed Shadow PaperAdapter
 │   ├── core/
 │   │   ├── reconciler.py               # Balance sync, dust boundary, cashflow HWM adjustment, stop sync
-│   │   ├── executor.py                 # 4h cycle orchestrator, IOC/Smart Order execution, flatten
+│   │   ├── executor.py                 # Trading cycle orchestrator, IOC/Smart Order execution, flatten
 │   │   ├── risk.py                     # Position sizing, precision rounding & circuit breakers
 │   │   ├── strategy.py                 # Strategy facade re-exporting registry & contracts
 │   │   └── strategies/                 # Pluggable pure-Python Decimal strategies & indicators
@@ -84,7 +84,7 @@ Crypto-Trader/
 │       ├── store.py                    # Transactional Firestore store (native UTC Timestamps, revisions)
 │       └── telegram.py                 # Rate-limited Telegram client & authenticated webhook router
 ├── backtest/
-│   ├── fetch_candles.py                # Paginated 4h OHLCV & /markets downloader
+│   ├── fetch_candles.py                # Paginated OHLCV & /markets downloader (uses configured candle_interval)
 │   ├── run_backtest.py                 # Active-strategy Stage 1 report
 │   ├── compare_strategies.py           # Side-by-side 5-strategy comparison report
 │   └── optimize_strategies.py          # Anti-overfitting 70/30 Train/Holdout plateau explorer
@@ -117,7 +117,7 @@ uv sync
 uv run pytest
 ```
 
-1. Download 2+ years of Poloniex 4-hour candles and live `/markets` rules into `data/candles/` (gitignored):
+1. Download 2+ years of Poloniex candles (configured by `exchange.candle_interval`, default `HOUR_4`) and live `/markets` rules into `data/candles/` (gitignored):
 
 ```powershell
 uv run python -m backtest.fetch_candles
@@ -142,6 +142,8 @@ uv run python -m backtest.optimize_strategies
 ```
 
 To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
+
+To switch the trading timeframe across backtesting, comparison, optimization, and live/shadow execution, update `exchange.candle_interval` (default `"HOUR_4"`) and align `firebase.schedule_cron` (default `"1 * * * *"`) in `config/agent_config.toml`. `candle_interval_seconds`, candle cache filenames, CAGR scaling, cooldown durations, and day-based walk-forward bar counts (`backtest.walk_forward_*_days`) adjust automatically.
 
 ## 5. Risk Configuration & Profiles
 
@@ -230,7 +232,7 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
   -d '{"url":"https://europe-west4-crypto-trader-bot-drh.cloudfunctions.net/telegram_webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
 ```
 
-1. **Verify live operation:** Send `/status`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `1 0,4,8,12,16,20 * * *` UTC.
+1. **Verify live operation:** Send `/status`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `firebase.schedule_cron` (default `1 * * * *` UTC for `HOUR_4`).
 
 ### 6.4 Pre-Stage 3 Read-Only Poloniex Verification
 

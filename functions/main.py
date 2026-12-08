@@ -1,4 +1,4 @@
-"""Cloud Run functions (2nd gen) entrypoints for 4h trading cycle and Telegram webhook."""
+"""Cloud Run functions (2nd gen) entrypoints for scheduled trading cycle and Telegram webhook."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _build_adapter(mode: str, cfg: AgentConfig, store: FirestoreStore) -> Exchan
     secrets=[_CONFIG.firebase.ops_secret_name, _CONFIG.firebase.exchange_secret_name],
 )
 def trading_cycle(event: scheduler_fn.ScheduledEvent) -> None:
-    """Scheduled 4-hour trading cycle entrypoint."""
+    """Scheduled trading cycle entrypoint."""
     _ensure_firebase_app()
     cfg = _CONFIG
     ops_secrets = load_ops_secrets(cfg.firebase.ops_secret_name)

@@ -391,6 +391,7 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
         "# Anti-Overfitting Strategy Optimization Report",
         "",
         f"- **Generated:** {generated_at}",
+        f"- **Timeframe:** `{cfg.exchange.candle_interval}` ({cfg.exchange.candle_interval_seconds}s)",
         f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), net-liquidation end valuation",
         f"- **Train Window ({opt.train_ratio * 100:.0f}%):** `{train_start_dt}` to `{train_end_dt}` ({split_bar - aligned_start} bars) | Equal-Weight B&H: `{train_bh.basket_return_pct:+.2f}%` (MaxDD `{train_bh.basket_max_drawdown_pct:.2f}%`)",
         f"- **Untouched Holdout Window ({(Decimal('1') - opt.train_ratio) * 100:.0f}%):** `{hold_start_dt}` to `{hold_end_dt}` ({total_bars - split_bar} bars) | Equal-Weight B&H: `{holdout_bh.basket_return_pct:+.2f}%` (MaxDD `{holdout_bh.basket_max_drawdown_pct:.2f}%`)",

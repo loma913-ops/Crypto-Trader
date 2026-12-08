@@ -12,7 +12,7 @@ from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
 
 
 class _StubAdapter:
-    """Stub adapter returning synthetic contiguous 4h candles across pages."""
+    """Stub adapter returning synthetic contiguous candles across pages."""
 
     def __init__(self, all_candles: list[Candle]) -> None:
         self._candles = all_candles
@@ -90,8 +90,7 @@ class _OneShotStrategy:
         return None
 
 
-def _c(idx: int, o: str, h: str, l: str, c: str) -> Candle:
-    step = 14_400_000
+def _c(idx: int, o: str, h: str, l: str, c: str, step: int = 3_600_000) -> Candle:
     return Candle(
         open_time_ms=idx * step,
         close_time_ms=(idx + 1) * step - 1,
@@ -105,20 +104,20 @@ def _c(idx: int, o: str, h: str, l: str, c: str) -> Candle:
 
 
 def test_fetch_symbol_history_has_zero_pagination_gaps() -> None:
-    step_ms = 14_400_000
-    full_series = [_c(i, "100", "101", "99", "100") for i in range(120)]
+    step_ms = 3_600_000
+    full_series = [_c(i, "100", "101", "99", "100", step=step_ms) for i in range(120)]
     adapter = _StubAdapter(full_series)
     fetched = fetch_symbol_history(
         adapter=adapter,  # type: ignore[arg-type]
         symbol="BTC_USDT",
-        interval="HOUR_4",
-        interval_seconds=14400,
+        interval="HOUR_1",
+        interval_seconds=3600,
         candles_per_page=25,
         start_time_ms=0,
         end_time_ms=120 * step_ms,
     )
     assert len(fetched) == 120
-    assert count_candle_gaps(fetched, 14400) == 0
+    assert count_candle_gaps(fetched, 3600) == 0
 
 
 def test_next_bar_open_fill_and_same_bar_whipsaw_stop() -> None:

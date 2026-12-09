@@ -230,6 +230,11 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
     gaps_detected = primary_evals[0].summary.candle_gaps_detected if primary_evals else 0
     timeframe_desc = format_timeframe_label(cfg)
 
+    leader_gate_desc = (
+        f"{cfg.strategy.common.leader_regime_symbol} Regime"
+        if cfg.strategy.common.leader_regime_enabled
+        else "Disabled"
+    )
     lines: list[str] = [
         "# Trading Strategy Comparison Report",
         "",
@@ -241,10 +246,10 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         f"- **Equal-Weight Buy & Hold Benchmark:** Return `{bh.basket_return_pct:+.2f}%`, MaxDD `{bh.basket_max_drawdown_pct:.2f}%`",
         f"- **Seed Capital:** `${cfg.backtest.initial_capital_usdt:.2f}` {cfg.exchange.quote_currency}",
         f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
-        f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars",
+        f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, MaxPos `{cfg.risk.max_open_positions}`, MaxOpenRisk `{cfg.risk.max_total_open_risk_pct * 100:.2f}%`, DD Halt `{cfg.risk.max_drawdown_halt_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars, LeaderGate `{leader_gate_desc}`",
         f"- **Scorecard Weights:** Return `{cfg.comparison.weight_total_return}`, Calmar `{cfg.comparison.weight_calmar}`, PF `{cfg.comparison.weight_profit_factor}`, Rolling Avg Return `{cfg.comparison.weight_oos_avg_return}`, Rolling Positive Ratio `{cfg.comparison.weight_oos_positive_ratio}`",
         "",
-        f"> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, whereas `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and `ichimoku` are evaluated on literature defaults. Always verify blind walk-forward performance in `{cfg.backtest.report_path}` and slippage sensitivity below.",
+        f"> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, `custom` was designed via Train-only analysis and validated on the untouched 30% Holdout, and `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and `ichimoku` are evaluated on literature defaults. Always verify blind walk-forward performance in `{cfg.backtest.report_path}` and slippage sensitivity below.",
         "",
         "## 1. Head-to-Head Configured Strategies (Next-Bar-Open)",
         "",

@@ -113,12 +113,18 @@ def evaluate_atr_ratchet(
     current_stop_price: Decimal,
     tick_size: Decimal,
     common_cfg: StrategyCommonConfig,
+    atr_multiplier_override: Decimal | None = None,
 ) -> RatchetSignal | None:
     """Evaluate unified upward-only ATR trailing stop ratchet."""
     if atr_value is None or atr_value <= Decimal("0"):
         return None
 
-    candidate_stop = close - (common_cfg.atr_stop_multiplier * atr_value)
+    multiplier = (
+        atr_multiplier_override
+        if atr_multiplier_override is not None
+        else common_cfg.atr_stop_multiplier
+    )
+    candidate_stop = close - (multiplier * atr_value)
     if candidate_stop <= current_stop_price:
         return None
 

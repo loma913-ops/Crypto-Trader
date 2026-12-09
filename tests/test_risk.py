@@ -6,6 +6,7 @@ from adapters.base import MarketRules
 from config import RiskConfig
 from core.risk import (
     calculate_position_size,
+    compute_open_position_risk_usdt,
     evaluate_circuit_breakers,
     floor_to_scale,
 )
@@ -17,6 +18,8 @@ def _risk_cfg() -> RiskConfig:
         max_asset_notional_pct=Decimal("0.30"),
         min_quote_reserve_pct=Decimal("0.15"),
         min_notional_buffer_multiplier=Decimal("1.05"),
+        max_open_positions=3,
+        max_total_open_risk_pct=Decimal("0.025"),
         daily_loss_halt_pct=Decimal("0.05"),
         max_drawdown_halt_pct=Decimal("0.15"),
         max_consecutive_errors=3,
@@ -121,3 +124,59 @@ def test_circuit_breakers() -> None:
     )
     assert op_halt.halted is True
     assert op_halt.halt_type == "OPERATIONAL"
+
+
+def test_open_position_risk_and_portfolio_caps() -> None:
+    cfg = _risk_cfg()
+    rules = _btc_rules()
+
+    assert compute_open_position_risk_usdt(
+        qty=Decimal("0.01"), mark_price=Decimal("10000"), stop_price=Decimal("9500")
+    ) == Decimal("5.00")
+    assert compute_open_position_risk_usdt(
+        qty=Decimal("0.01"), mark_price=Decimal("9500"), stop_price=Decimal("9600")
+    ) == Decimal("0")
+
+    # Max concurrent positions cap blocks 4th position
+    max_pos_res = calculate_position_size(
+        effective_equity_usdt=Decimal("400"),
+        free_quote_usdt=Decimal("400"),
+        entry_price=Decimal("100000"),
+        stop_price=Decimal("95000"),
+        market_rules=rules,
+        risk_cfg=cfg,
+        open_position_count=3,
+        current_open_risk_usdt=Decimal("0"),
+    )
+    assert max_pos_res.approved is False
+    assert max_pos_res.reason == "MAX_OPEN_POSITIONS_REACHED"
+
+    # Max total open risk (2.5% of $400 = $10.00) exhausted
+    max_risk_res = calculate_position_size(
+        effective_equity_usdt=Decimal("400"),
+        free_quote_usdt=Decimal("400"),
+        entry_price=Decimal("100000"),
+        stop_price=Decimal("95000"),
+        market_rules=rules,
+        risk_cfg=cfg,
+        open_position_count=2,
+        current_open_risk_usdt=Decimal("10.00"),
+    )
+    assert max_risk_res.approved is False
+    assert max_risk_res.reason == "MAX_OPEN_RISK_REACHED"
+
+    # Partial open risk remaining ($8.00 used out of $10.00 budget -> $2.00 remaining, < $6.00 per-trade cap)
+    scaled_res = calculate_position_size(
+        effective_equity_usdt=Decimal("400"),
+        free_quote_usdt=Decimal("400"),
+        entry_price=Decimal("100000"),
+        stop_price=Decimal("95000"),
+        market_rules=rules,
+        risk_cfg=cfg,
+        open_position_count=2,
+        current_open_risk_usdt=Decimal("8.00"),
+    )
+    assert scaled_res.approved is True
+    # $2.00 / $5000 stop distance = 0.000400 BTC
+    assert scaled_res.quantity == Decimal("0.000400")
+    assert scaled_res.risk_usdt == Decimal("2.00")

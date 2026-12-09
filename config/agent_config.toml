@@ -24,7 +24,7 @@ wallet_sync_lookback_seconds = 3600
 orderbook_depth_limit = 5
 
 [strategy]
-active_strategy = "supertrend_rsi"
+active_strategy = "custom"
 
 [strategy.common]
 atr_period = 14
@@ -32,6 +32,8 @@ atr_stop_multiplier = "3.0"
 stop_ratchet_min_pct = "0.005"
 stop_ratchet_min_ticks = 2
 reentry_cooldown_bars = 3
+leader_regime_enabled = true
+leader_regime_symbol = "BTC_USDT"
 
 [strategy.mtf]
 enabled = true
@@ -76,13 +78,28 @@ adx_period = 14
 adx_threshold = "25"
 require_fresh_signal = true
 
+[strategy.custom]
+trend_ema_period = 200
+st_atr_period = 14
+st_multiplier = "4.0"
+rsi_period = 14
+rsi_min = "45"
+rsi_max = "80"
+adx_period = 14
+adx_min = "18"
+require_di_bullish = true
+require_fresh_flip = true
+trail_atr_multiplier = "4.5"
+
 [risk]
 risk_per_trade_pct = "0.010"
 max_asset_notional_pct = "0.25"
 min_quote_reserve_pct = "0.15"
 min_notional_buffer_multiplier = "1.05"
+max_open_positions = 3
+max_total_open_risk_pct = "0.025"
 daily_loss_halt_pct = "0.05"
-max_drawdown_halt_pct = "0.15"
+max_drawdown_halt_pct = "0.20"
 max_consecutive_errors = 3
 
 [execution]
@@ -202,7 +219,7 @@ sensitivity_top_n = 5
 min_viable_canary_trades = 5
 
 [comparison]
-strategies = ["donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx"]
+strategies = ["donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "custom"]
 report_path = "reports/strategy_comparison.md"
 stress_slippage_levels = ["0.001", "0.002", "0.003", "0.005"]
 weight_total_return = "0.25"
@@ -273,7 +290,7 @@ require_chikou_above_price = false
 exit_mode = "kumo_break"
 
 [optimizer]
-strategies = ["donchian_ema", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "ichimoku"]
+strategies = ["donchian_ema", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "ichimoku", "custom"]
 report_path = "reports/optimization_report.md"
 train_ratio = "0.70"
 min_train_trades = 25
@@ -334,3 +351,9 @@ tenkan_period = 9
 kijun_period = 26
 senkou_b_period = 52
 displacement = 26
+
+[optimizer.custom]
+trend_ema_periods = [150, 200]
+st_multipliers = ["3.0", "3.5", "4.0"]
+adx_mins = ["15", "18", "21"]
+trail_atr_multipliers = ["4.0", "4.5", "5.0"]

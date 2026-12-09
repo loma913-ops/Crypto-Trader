@@ -13,7 +13,7 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.exchange.watchlist == ("BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT")
     assert cfg.exchange.candle_interval == "HOUR_1"
     assert cfg.exchange.candle_interval_seconds == 3600
-    assert cfg.strategy.active_strategy == "supertrend_rsi"
+    assert cfg.strategy.active_strategy == "custom"
     assert cfg.strategy.mtf.enabled is True
     assert cfg.strategy.mtf.regime_interval == "HOUR_4"
     assert cfg.strategy.mtf.regime_interval_seconds == 14400
@@ -38,11 +38,16 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.strategy.donchian_ema.ema_period == 200
     assert cfg.strategy.donchian_ema.donchian_entry_lookback == 30
     assert cfg.strategy.common.atr_stop_multiplier == Decimal("3.0")
+    assert cfg.strategy.common.leader_regime_enabled is True
+    assert cfg.strategy.common.leader_regime_symbol == "BTC_USDT"
     assert cfg.strategy.ichimoku.tenkan_period == 20
     assert cfg.strategy.ichimoku.kijun_period == 60
     assert cfg.strategy.ichimoku.senkou_b_period == 120
     assert cfg.strategy.ichimoku.displacement == 30
     assert cfg.risk.risk_per_trade_pct == Decimal("0.010")
+    assert cfg.risk.max_open_positions == 3
+    assert cfg.risk.max_total_open_risk_pct == Decimal("0.025")
+    assert cfg.risk.max_drawdown_halt_pct == Decimal("0.20")
     assert cfg.backtest.initial_capital_usdt == Decimal("400.00")
     assert cfg.backtest.report_path == "reports/strategy_backtest_summary.md"
     assert cfg.backtest.trades_report_path == "reports/strategy_backtest_trades.md"
@@ -55,12 +60,17 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.backtest.no_loss_profit_factor_cap == Decimal("999.99")
     assert cfg.backtest.sensitivity_top_n == 5
     assert cfg.backtest.min_viable_canary_trades == 5
+    assert cfg.strategy.custom.trend_ema_period == 200
+    assert cfg.strategy.custom.st_multiplier == Decimal("4.0")
+    assert cfg.strategy.custom.adx_min == Decimal("18")
+    assert cfg.strategy.custom.trail_atr_multiplier == Decimal("4.5")
     assert cfg.comparison.strategies == (
         "donchian_ema",
         "ichimoku",
         "keltner_breakout",
         "supertrend_rsi",
         "dual_ema_adx",
+        "custom",
     )
     assert cfg.comparison.report_path == "reports/strategy_comparison.md"
     assert cfg.comparison.profit_factor_cap == Decimal("5.0")
@@ -97,7 +107,7 @@ def test_watchlist_quote_mismatch_raises_config_error(tmp_path: Path) -> None:
 
 def test_invalid_active_strategy_raises_config_error(tmp_path: Path) -> None:
     bad_toml = Path("config/agent_config.toml").read_text(encoding="utf-8").replace(
-        'active_strategy = "supertrend_rsi"', 'active_strategy = "nonexistent"'
+        'active_strategy = "custom"', 'active_strategy = "nonexistent"'
     )
     bad_file = tmp_path / "bad_strat.toml"
     bad_file.write_text(bad_toml, encoding="utf-8")
@@ -265,3 +275,23 @@ def test_mtf_config_validation_rules(tmp_path: Path) -> None:
     )
     disabled_cfg = load_config(disabled)
     assert disabled_cfg.strategy.mtf.enabled is False
+
+
+def test_leader_regime_and_portfolio_risk_config_validation(tmp_path: Path) -> None:
+    raw_toml = Path("config/agent_config.toml").read_text(encoding="utf-8")
+
+    bad_leader = tmp_path / "bad_leader.toml"
+    bad_leader.write_text(
+        raw_toml.replace('leader_regime_symbol = "BTC_USDT"', 'leader_regime_symbol = "DOGE_USDT"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="leader_regime_symbol"):
+        load_config(bad_leader)
+
+    bad_risk_budget = tmp_path / "bad_risk_budget.toml"
+    bad_risk_budget.write_text(
+        raw_toml.replace('max_total_open_risk_pct = "0.025"', 'max_total_open_risk_pct = "0.005"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="max_total_open_risk_pct"):
+        load_config(bad_risk_budget)

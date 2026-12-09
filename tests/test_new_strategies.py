@@ -4,12 +4,14 @@ from decimal import Decimal
 
 from adapters.base import Candle
 from config import (
+    CustomStrategyConfig,
     DualEmaAdxConfig,
     KeltnerBreakoutConfig,
     StrategyCommonConfig,
     SupertrendRsiConfig,
 )
-from core.strategies.base import ExitSignal
+from core.strategies.base import ExitSignal, RatchetSignal
+from core.strategies.custom import CustomStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
 from core.strategies.indicators import (
     compute_adx_series,
@@ -40,6 +42,8 @@ def _common_cfg() -> StrategyCommonConfig:
         stop_ratchet_min_pct=Decimal("0.005"),
         stop_ratchet_min_ticks=2,
         reentry_cooldown_bars=2,
+        leader_regime_enabled=False,
+        leader_regime_symbol="BTC_USDT",
     )
 
 
@@ -227,6 +231,92 @@ def test_dual_ema_adx_entry_and_bearish_cross_exit() -> None:
     )
     assert isinstance(exit_sig, ExitSignal)
     assert exit_sig.reason == "DUAL_EMA_BEARISH_CROSS"
+
+
+def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
+    strat = CustomStrategy(
+        params=CustomStrategyConfig(
+            trend_ema_period=3,
+            st_atr_period=2,
+            st_multiplier=Decimal("1.5"),
+            rsi_period=2,
+            rsi_min=Decimal("40"),
+            rsi_max=Decimal("95"),
+            adx_period=2,
+            adx_min=Decimal("18"),
+            require_di_bullish=True,
+            require_fresh_flip=True,
+            trail_atr_multiplier=Decimal("4.5"),
+        ),
+        common=_common_cfg(),
+    )
+    candles = [
+        _bar(0, "110", "111", "105", "106"),
+        _bar(1, "106", "107", "101", "102"),
+        _bar(2, "102", "103", "97", "98"),
+        _bar(3, "98", "99", "95", "96"),
+        # Sharp reversal flips Supertrend bullish and clears EMA(3)
+        _bar(4, "96", "112", "96", "111"),
+        # Strong continuation builds ADX/+DI and triggers wide ATR ratchet
+        _bar(5, "111", "130", "110", "128"),
+        # Sharp crash flips Supertrend bearish
+        _bar(6, "128", "128", "80", "82"),
+    ]
+    prep = strat.prepare(candles)
+
+    cand = strat.evaluate_entry(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=4,
+        prepared=prep,
+        has_open_position=False,
+        cooldown_remaining_bars=0,
+    )
+    assert cand is not None
+    assert cand.strategy_name == "custom"
+
+    # Second bullish bar blocked by require_fresh_flip=True
+    assert (
+        strat.evaluate_entry(
+            symbol="SOL_USDT",
+            candles=candles,
+            bar_index=5,
+            prepared=prep,
+            has_open_position=False,
+            cooldown_remaining_bars=0,
+        )
+        is None
+    )
+
+    # Strong bullish continuation passes ADX/DI regime gate
+    assert strat.is_regime_bullish(candles=candles, bar_index=5, prepared=prep) is True
+    assert strat.is_regime_bullish(candles=candles, bar_index=6, prepared=prep) is False
+
+    # Wide trailing ratchet (4.5 * ATR) ratchets up from low stop
+    ratchet = strat.evaluate_open(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=5,
+        prepared=prep,
+        current_stop_price=Decimal("40"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(ratchet, RatchetSignal)
+    atr_5 = prep.stop_atrs[5]
+    assert atr_5 is not None
+    assert ratchet.new_stop_price == Decimal("128") - (Decimal("4.5") * atr_5)
+
+    # Bearish Supertrend flip triggers trend exit
+    exit_sig = strat.evaluate_open(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=6,
+        prepared=prep,
+        current_stop_price=Decimal("40"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(exit_sig, ExitSignal)
+    assert exit_sig.reason == "CUSTOM_SUPERTREND_BEARISH_FLIP"
 
 
 def test_supertrend_atr_reuse_parity_and_bounds_safety() -> None:

@@ -191,7 +191,7 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
     )
 
     assert handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/status"))[0] == 200
-    assert "supertrend_rsi" in sent[-1][1]
+    assert cfg.strategy.active_strategy in sent[-1][1]
     assert "BTC_USDT: OPEN" in sent[-1][1]
 
     # /pause and normal /resume
@@ -295,7 +295,7 @@ def test_telegram_health_command_healthy_degraded_unhealthy_and_readonly() -> No
     assert db._docs == docs_before
     reply_ok = sent[-1][1]
     assert "Health: HEALTHY (SHADOW)" in reply_ok
-    assert "[OK] Runtime: active | supertrend_rsi (MTF HOUR_4->HOUR_1) | errs=0" in reply_ok
+    assert f"[OK] Runtime: active | {cfg.strategy.active_strategy} (MTF HOUR_4->HOUR_1) | errs=0" in reply_ok
     assert "[OK] Scheduler: last cycle 14m ago (errors=0, 420ms)" in reply_ok
     assert "[OK] Exchange: Poloniex 4/4 pairs tradable, quote USDT OK" in reply_ok
     assert "[OK] News: 4/4 RSS feeds reachable" in reply_ok

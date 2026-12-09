@@ -20,6 +20,7 @@ from backtest.run_backtest import (
 )
 from config import (
     AgentConfig,
+    CustomStrategyConfig,
     DonchianEmaConfig,
     DualEmaAdxConfig,
     IchimokuConfig,
@@ -29,6 +30,7 @@ from config import (
     load_config,
 )
 from core.strategies.base import TradingStrategy
+from core.strategies.custom import CustomStrategy
 from core.strategies.donchian_ema import DonchianEmaStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
 from core.strategies.ichimoku import IchimokuStrategy
@@ -336,6 +338,51 @@ def build_grid_candidates(strategy_name: str, cfg: AgentConfig) -> list[GridCand
                                 label=f"{ps.label}, fk={int(fk)}, ch={int(ch)}, ex={ex_mode}",
                                 coords=(i_ps, i_fk, i_ch, i_ex),
                                 strategy=IchimokuStrategy(params, common),
+                                toml_snippet=toml,
+                            )
+                        )
+        return out
+
+    if strategy_name == "custom":
+        g = opt.custom
+        base = cfg.strategy.custom
+        for i_t, t_ema in enumerate(g.trend_ema_periods):
+            for i_m, st_mult in enumerate(g.st_multipliers):
+                for i_a, adx_min in enumerate(g.adx_mins):
+                    for i_tr, trail_mult in enumerate(g.trail_atr_multipliers):
+                        params = CustomStrategyConfig(
+                            trend_ema_period=t_ema,
+                            st_atr_period=base.st_atr_period,
+                            st_multiplier=st_mult,
+                            rsi_period=base.rsi_period,
+                            rsi_min=base.rsi_min,
+                            rsi_max=base.rsi_max,
+                            adx_period=base.adx_period,
+                            adx_min=adx_min,
+                            require_di_bullish=base.require_di_bullish,
+                            require_fresh_flip=base.require_fresh_flip,
+                            trail_atr_multiplier=trail_mult,
+                        )
+                        toml = (
+                            "[strategy.custom]\n"
+                            f"trend_ema_period = {t_ema}\n"
+                            f"st_atr_period = {base.st_atr_period}\n"
+                            f'st_multiplier = "{st_mult}"\n'
+                            f"rsi_period = {base.rsi_period}\n"
+                            f'rsi_min = "{base.rsi_min}"\n'
+                            f'rsi_max = "{base.rsi_max}"\n'
+                            f"adx_period = {base.adx_period}\n"
+                            f'adx_min = "{adx_min}"\n'
+                            f"require_di_bullish = {'true' if base.require_di_bullish else 'false'}\n"
+                            f"require_fresh_flip = {'true' if base.require_fresh_flip else 'false'}\n"
+                            f'trail_atr_multiplier = "{trail_mult}"'
+                        )
+                        out.append(
+                            GridCandidate(
+                                strategy_name=strategy_name,
+                                label=f"t_ema={t_ema}, st={st_mult}, adx>={adx_min}, trail={trail_mult}",
+                                coords=(i_t, i_m, i_a, i_tr),
+                                strategy=CustomStrategy(params, common),
                                 toml_snippet=toml,
                             )
                         )

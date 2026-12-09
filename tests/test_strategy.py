@@ -43,6 +43,8 @@ def _donchian_strategy() -> DonchianEmaStrategy:
             stop_ratchet_min_pct=Decimal("0.01"),
             stop_ratchet_min_ticks=2,
             reentry_cooldown_bars=2,
+            leader_regime_enabled=False,
+            leader_regime_symbol="BTC_USDT",
         ),
     )
 
@@ -55,6 +57,7 @@ def test_registry_builds_configured_strategies() -> None:
         "keltner_breakout",
         "supertrend_rsi",
         "dual_ema_adx",
+        "custom",
     )
     for name in list_registered_strategies():
         assert build_strategy(cfg.strategy, name).name == name

@@ -54,6 +54,18 @@ def adjust_free_quote_for_entry_fee(
     )
 
 
+def compute_open_position_risk_usdt(
+    *,
+    qty: Decimal,
+    mark_price: Decimal,
+    stop_price: Decimal,
+) -> Decimal:
+    """Compute current mark-to-market stop risk in quote currency for an open position."""
+    if qty <= Decimal("0") or mark_price <= stop_price:
+        return Decimal("0")
+    return qty * (mark_price - stop_price)
+
+
 def calculate_position_size(
     *,
     effective_equity_usdt: Decimal,
@@ -62,6 +74,8 @@ def calculate_position_size(
     stop_price: Decimal,
     market_rules: MarketRules,
     risk_cfg: RiskConfig,
+    open_position_count: int = 0,
+    current_open_risk_usdt: Decimal = Decimal("0"),
 ) -> PositionSizingResult:
     """Compute risk- and cap-constrained spot quantity in pure Decimal."""
     stop_distance = entry_price - stop_price
@@ -83,14 +97,38 @@ def calculate_position_size(
             risk_usdt=Decimal("0"),
         )
 
+    if open_position_count >= risk_cfg.max_open_positions:
+        return PositionSizingResult(
+            approved=False,
+            reason="MAX_OPEN_POSITIONS_REACHED",
+            quantity=Decimal("0"),
+            notional_usdt=Decimal("0"),
+            risk_usdt=Decimal("0"),
+        )
+
+    max_open_risk_usdt = effective_equity_usdt * risk_cfg.max_total_open_risk_pct
+    remaining_risk_budget = max(
+        Decimal("0"),
+        max_open_risk_usdt - max(Decimal("0"), current_open_risk_usdt),
+    )
+    if remaining_risk_budget <= Decimal("0"):
+        return PositionSizingResult(
+            approved=False,
+            reason="MAX_OPEN_RISK_REACHED",
+            quantity=Decimal("0"),
+            notional_usdt=Decimal("0"),
+            risk_usdt=Decimal("0"),
+        )
+
     q_risk = (effective_equity_usdt * risk_cfg.risk_per_trade_pct) / stop_distance
+    q_portfolio_risk = remaining_risk_budget / stop_distance
     q_cap = (effective_equity_usdt * risk_cfg.max_asset_notional_pct) / entry_price
 
     min_reserve = effective_equity_usdt * risk_cfg.min_quote_reserve_pct
     deployable_quote = max(Decimal("0"), free_quote_usdt - min_reserve)
     q_avail = deployable_quote / entry_price
 
-    raw_qty = min(q_risk, q_cap, q_avail)
+    raw_qty = min(q_risk, q_portfolio_risk, q_cap, q_avail)
     floored_qty = floor_to_scale(raw_qty, market_rules.quantity_scale)
     notional = floored_qty * entry_price
     risk_usdt = floored_qty * stop_distance

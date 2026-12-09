@@ -17,6 +17,7 @@ from config import AgentConfig, load_config
 from core.risk import (
     adjust_free_quote_for_entry_fee,
     calculate_position_size,
+    compute_open_position_risk_usdt,
     evaluate_circuit_breakers,
     floor_to_scale,
 )
@@ -32,6 +33,7 @@ from core.strategies.mtf import (
     build_regime_index_map,
     evaluate_mtf_entry,
     evaluate_mtf_open,
+    is_leader_regime_allowed,
 )
 from core.strategies.registry import build_strategy
 
@@ -115,6 +117,7 @@ class BacktestSummary:
     skipped_insufficient_reserve: int
     trades_by_symbol: dict[str, int]
     bars_evaluated: int
+    skipped_risk_cap: int = 0
     trades: tuple[SimulatedTrade, ...] = ()
     open_positions: tuple[OpenSimulatedPosition, ...] = ()
 
@@ -358,6 +361,7 @@ def run_simulation(
     trades: list[SimulatedTrade] = []
     skipped_min_notional: dict[str, int] = {sym: 0 for sym in watchlist}
     skipped_reserve = 0
+    skipped_risk_cap = 0
     trades_by_symbol: dict[str, int] = {sym: 0 for sym in watchlist}
 
     hwm = initial_capital_usdt
@@ -437,6 +441,18 @@ def run_simulation(
                 continue
 
             # Ensure deployable quote leaves room for BOTH reserve and entry taker fee
+            open_count = len(positions)
+            current_open_risk_usdt = sum(
+                (
+                    compute_open_position_risk_usdt(
+                        qty=pos.qty,
+                        mark_price=candles_by_symbol[open_sym][index_by_sym[open_sym][ts]].open,
+                        stop_price=pos.stop_price,
+                    )
+                    for open_sym, pos in positions.items()
+                ),
+                Decimal("0"),
+            )
             effective_free_for_sizing = adjust_free_quote_for_entry_fee(
                 free_quote_usdt=free_usdt,
                 effective_equity_usdt=open_equity,
@@ -450,12 +466,16 @@ def run_simulation(
                 stop_price=floored_stop,
                 market_rules=rules,
                 risk_cfg=config.risk,
+                open_position_count=open_count,
+                current_open_risk_usdt=current_open_risk_usdt,
             )
             if not sizing.approved:
                 if sizing.reason == "SKIPPED_BELOW_MIN_NOTIONAL":
                     skipped_min_notional[sym] += 1
                 elif sizing.reason == "INSUFFICIENT_RESERVE":
                     skipped_reserve += 1
+                elif sizing.reason in ("MAX_OPEN_POSITIONS_REACHED", "MAX_OPEN_RISK_REACHED"):
+                    skipped_risk_cap += 1
                 continue
 
             entry_notional = sizing.quantity * entry_fill_price
@@ -582,9 +602,36 @@ def run_simulation(
                 pos.stop_price = floor_to_scale(action.new_stop_price, rules.price_scale)
 
         # F. End-of-bar entry evaluation (queued for NEXT bar open)
+        leader_sym = config.strategy.common.leader_regime_symbol
+        leader_enabled = config.strategy.common.leader_regime_enabled
+        if leader_enabled and leader_sym in candles_by_symbol:
+            leader_bar = index_by_sym[leader_sym][ts]
+            if mtf_enabled and regime_candles_by_symbol is not None:
+                leader_candles = regime_candles_by_symbol[leader_sym]
+                leader_idx = regime_idx_map_by_sym[leader_sym][leader_bar]
+                leader_prep = regime_prepared_by_sym[leader_sym]
+            else:
+                leader_candles = candles_by_symbol[leader_sym]
+                leader_idx = leader_bar
+                leader_prep = prepared_by_sym[leader_sym]
+        else:
+            leader_candles = None
+            leader_idx = None
+            leader_prep = None
+
         candidates: list[EntryCandidate] = []
         for sym in watchlist:
             if sym in positions or sym in exited_this_bar:
+                continue
+            if not is_leader_regime_allowed(
+                strategy=strategy,
+                symbol=sym,
+                leader_regime_enabled=leader_enabled,
+                leader_regime_symbol=leader_sym,
+                leader_candles=leader_candles,
+                leader_bar_index=leader_idx,
+                leader_prepared=leader_prep,
+            ):
                 continue
             bar_idx = index_by_sym[sym][ts]
             cooldown_rem = max(0, cooldown_until[sym] - pos_step)
@@ -693,6 +740,7 @@ def run_simulation(
         candle_gaps_detected=candle_gaps,
         skipped_min_notional=skipped_min_notional,
         skipped_insufficient_reserve=skipped_reserve,
+        skipped_risk_cap=skipped_risk_cap,
         trades_by_symbol=trades_by_symbol,
         bars_evaluated=bars_evaluated,
         trades=tuple(trades),
@@ -900,6 +948,11 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
     timeframe_desc = format_timeframe_label(cfg)
     cooldown_unit = cfg.strategy.mtf.regime_interval if cfg.strategy.mtf.enabled else cfg.exchange.candle_interval
 
+    leader_gate_desc = (
+        f"{cfg.strategy.common.leader_regime_symbol} Regime"
+        if cfg.strategy.common.leader_regime_enabled
+        else "Disabled"
+    )
     lines: list[str] = [
         "# Stage 1 Validation & Feasibility Summary",
         "",
@@ -910,8 +963,8 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         f"- **Data Window:** {start_dt} to {end_dt} ({baseline.bars_evaluated} evaluated `{cfg.exchange.candle_interval}` bars; gaps detected: `{baseline.candle_gaps_detected}`)",
         f"- **Watchlist:** {', '.join(cfg.exchange.watchlist)}",
         f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
-        f"- **Shared Stop/Cooldown Config:** ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` {cooldown_unit} bars",
-        f"- **Active Risk Config:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`",
+        f"- **Shared Stop/Cooldown Config:** ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` {cooldown_unit} bars, LeaderGate `{leader_gate_desc}`",
+        f"- **Active Risk Config:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, MaxPos `{cfg.risk.max_open_positions}`, MaxOpenRisk `{cfg.risk.max_total_open_risk_pct * 100:.2f}%`, DD Halt `{cfg.risk.max_drawdown_halt_pct * 100:.0f}%`",
         "",
         f"## 1. Live {cfg.exchange.name.capitalize()} Market Rules & Buy-and-Hold Benchmark",
         "",
@@ -958,7 +1011,7 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         f"| Live Circuit-Breaker Breaches (Daily {cfg.risk.daily_loss_halt_pct * 100:.0f}% / DD {cfg.risk.max_drawdown_halt_pct * 100:.0f}%) | {baseline.daily_halt_breaches} / {baseline.drawdown_halt_breaches} |",
         f"| Trades by Symbol | {baseline.trades_by_symbol} |",
         f"| Skipped (< minAmount) | {baseline.skipped_min_notional} |",
-        f"| Skipped (Reserve) | {baseline.skipped_insufficient_reserve} |",
+        f"| Skipped (Reserve / Portfolio Risk Cap) | {baseline.skipped_insufficient_reserve} / {baseline.skipped_risk_cap} |",
         f"| Full Buy/Sell Trade Log | `{cfg.backtest.trades_report_path}` |",
     ])
 

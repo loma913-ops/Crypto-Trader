@@ -15,6 +15,7 @@ from core.reconciler import ReconciliationResult, reconcile_state
 from core.risk import (
     adjust_free_quote_for_entry_fee,
     calculate_position_size,
+    compute_open_position_risk_usdt,
     evaluate_circuit_breakers,
     floor_to_scale,
 )
@@ -22,6 +23,7 @@ from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal, rank
 from core.strategies.mtf import (
     evaluate_mtf_entry,
     evaluate_mtf_open,
+    is_leader_regime_allowed,
     latest_closed_regime_index,
 )
 from core.strategies.registry import build_strategy
@@ -459,10 +461,38 @@ def run_trading_cycle(
 
             # 5. Evaluate New Entries (Only if active, unpaused, unhalted).
             if not runtime.paused and not runtime.halted:
+                leader_sym = config.strategy.common.leader_regime_symbol
+                leader_enabled = config.strategy.common.leader_regime_enabled
+                if leader_enabled and leader_sym in candles_by_symbol:
+                    if mtf_enabled:
+                        leader_candles = regime_candles_by_symbol[leader_sym]
+                        leader_bar_idx = latest_closed_regime_index(
+                            candles_by_symbol[leader_sym][-1], leader_candles
+                        )
+                        leader_prepared = regime_prepared_by_sym[leader_sym]
+                    else:
+                        leader_candles = candles_by_symbol[leader_sym]
+                        leader_bar_idx = len(leader_candles) - 1
+                        leader_prepared = prepared_by_sym[leader_sym]
+                else:
+                    leader_candles = None
+                    leader_bar_idx = None
+                    leader_prepared = None
+
                 candidates: list[EntryCandidate] = []
                 for sym in healthy_symbols:
                     pos = positions[sym]
                     if pos.status != "FLAT" or sym in exited_this_cycle:
+                        continue
+                    if not is_leader_regime_allowed(
+                        strategy=strategy,
+                        symbol=sym,
+                        leader_regime_enabled=leader_enabled,
+                        leader_regime_symbol=leader_sym,
+                        leader_candles=leader_candles,
+                        leader_bar_index=leader_bar_idx,
+                        leader_prepared=leader_prepared,
+                    ):
                         continue
                     candles = candles_by_symbol[sym]
                     bar_idx = len(candles) - 1
@@ -521,6 +551,9 @@ def run_trading_cycle(
                     if runtime.mode == "SHADOW"
                     else config.exchange.fee_estimate_pct
                 )
+                mark_prices_by_sym: dict[str, Decimal] = {
+                    s: candles_by_symbol[s][-1].close for s in candles_by_symbol
+                }
 
                 for cand in ranked:
                     sym = cand.symbol
@@ -530,6 +563,20 @@ def run_trading_cycle(
                     if floored_stop <= Decimal("0") or floored_stop >= book.best_ask:
                         actions_log.append({"action": "SKIPPED_INVALID_STOP", "symbol": sym})
                         continue
+
+                    open_count = sum(1 for p in positions.values() if p.status == "OPEN")
+                    current_open_risk_usdt = sum(
+                        (
+                            compute_open_position_risk_usdt(
+                                qty=p.qty,
+                                mark_price=mark_prices_by_sym.get(open_sym, p.entry_price),
+                                stop_price=p.stop_price,
+                            )
+                            for open_sym, p in positions.items()
+                            if p.status == "OPEN"
+                        ),
+                        Decimal("0"),
+                    )
 
                     effective_free_for_sizing = adjust_free_quote_for_entry_fee(
                         free_quote_usdt=free_usdt,
@@ -544,12 +591,13 @@ def run_trading_cycle(
                         stop_price=floored_stop,
                         market_rules=rules,
                         risk_cfg=config.risk,
+                        open_position_count=open_count,
+                        current_open_risk_usdt=current_open_risk_usdt,
                     )
                     if not sizing.approved:
                         actions_log.append({"action": sizing.reason, "symbol": sym})
                         continue
 
-                    open_count = sum(1 for p in positions.values() if p.status == "OPEN")
                     deployed_pct = (
                         ((recon.equity_usdt - free_usdt) / recon.equity_usdt) * Decimal("100")
                         if recon.equity_usdt > Decimal("0")
@@ -715,6 +763,7 @@ def run_trading_cycle(
                             ),
                         )
                         free_usdt = max(Decimal("0"), free_usdt - quote_spent)
+                        mark_prices_by_sym[sym] = fill.avg_price
                         actions_log.append(
                             {
                                 "action": "ENTRY_OPENED",
@@ -744,6 +793,7 @@ def run_trading_cycle(
                             ),
                         )
                         free_usdt = max(Decimal("0"), free_usdt - quote_spent)
+                        mark_prices_by_sym[sym] = fill.avg_price
                         actions_log.append(
                             {"action": "PARTIAL_FILL_DUST", "symbol": sym, "qty": str(floored_qty)}
                         )

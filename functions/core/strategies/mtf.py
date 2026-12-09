@@ -49,6 +49,28 @@ def is_regime_bar_close(entry_candle: Candle, regime_candle: Candle) -> bool:
     return entry_candle.close_time_ms == regime_candle.close_time_ms
 
 
+def is_leader_regime_allowed(
+    *,
+    strategy: TradingStrategy,
+    symbol: str,
+    leader_regime_enabled: bool,
+    leader_regime_symbol: str,
+    leader_candles: Sequence[Candle] | None,
+    leader_bar_index: int | None,
+    leader_prepared: Any,
+) -> bool:
+    """Return True if leader cross-asset regime gate is disabled, symbol is the leader, or leader is bullish."""
+    if not leader_regime_enabled or symbol == leader_regime_symbol:
+        return True
+    if leader_candles is None or leader_bar_index is None:
+        return False
+    return strategy.is_regime_bullish(
+        candles=leader_candles,
+        bar_index=leader_bar_index,
+        prepared=leader_prepared,
+    )
+
+
 def evaluate_mtf_entry(
     *,
     strategy: TradingStrategy,

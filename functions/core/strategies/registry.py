@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from config import REGISTERED_STRATEGIES, StrategyConfig
 from core.strategies.base import TradingStrategy
+from core.strategies.custom import CustomStrategy
 from core.strategies.donchian_ema import DonchianEmaStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
 from core.strategies.ichimoku import IchimokuStrategy
@@ -24,6 +25,8 @@ def build_strategy(strategy_cfg: StrategyConfig, strategy_name: str | None = Non
         return SupertrendRsiStrategy(strategy_cfg.supertrend_rsi, strategy_cfg.common)
     if name == "dual_ema_adx":
         return DualEmaAdxStrategy(strategy_cfg.dual_ema_adx, strategy_cfg.common)
+    if name == "custom":
+        return CustomStrategy(strategy_cfg.custom, strategy_cfg.common)
     raise ValueError(f"Unknown trading strategy: {name!r}")
 
 

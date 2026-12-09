@@ -26,6 +26,7 @@ from core.strategies.mtf import (
     build_regime_index_map,
     evaluate_mtf_entry,
     evaluate_mtf_open,
+    is_leader_regime_allowed,
     is_regime_bar_close,
     latest_closed_regime_index,
 )
@@ -213,7 +214,7 @@ def test_all_five_strategies_implement_is_regime_bullish_and_stop_atr() -> None:
     ]
     downtrend = _make_series(count=250, step_hours=4, start_dt=start, closes=downtrend_closes, spread=Decimal("1.5"))
 
-    for strat_name in ("donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx"):
+    for strat_name in ("donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "custom"):
         strat = build_strategy(cfg.strategy, strat_name)
         up_prep = strat.prepare(uptrend)
         down_prep = strat.prepare(downtrend)
@@ -675,3 +676,71 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
     )
     latest_h1_close = datetime.fromtimestamp(h1["BTC_USDT"][31].close_time_ms / 1000, tz=timezone.utc)
     assert recon.positions["BTC_USDT"].cooldown_until_candle_at == latest_h1_close + timedelta(hours=12)
+
+
+def test_leader_regime_gate_allows_leader_blocks_alts_and_fails_closed() -> None:
+    cfg = load_config()
+    start = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+    h4 = _make_series(count=4, step_hours=4, start_dt=start, base_price=Decimal("100"))
+
+    bearish_leader = _ControlledMtfStrategy(
+        common_cfg=cfg.strategy.common,
+        regime_bullish_bars=set(),
+        entry_bars=set(),
+        exit_bars=set(),
+        ratchet_bars={},
+    )
+    assert is_leader_regime_allowed(
+        strategy=bearish_leader,
+        symbol="BTC_USDT",
+        leader_regime_enabled=True,
+        leader_regime_symbol="BTC_USDT",
+        leader_candles=h4,
+        leader_bar_index=1,
+        leader_prepared=None,
+    ) is True
+    assert is_leader_regime_allowed(
+        strategy=bearish_leader,
+        symbol="ETH_USDT",
+        leader_regime_enabled=True,
+        leader_regime_symbol="BTC_USDT",
+        leader_candles=h4,
+        leader_bar_index=1,
+        leader_prepared=None,
+    ) is False
+    assert is_leader_regime_allowed(
+        strategy=bearish_leader,
+        symbol="ETH_USDT",
+        leader_regime_enabled=False,
+        leader_regime_symbol="BTC_USDT",
+        leader_candles=h4,
+        leader_bar_index=1,
+        leader_prepared=None,
+    ) is True
+
+    bullish_leader = _ControlledMtfStrategy(
+        common_cfg=cfg.strategy.common,
+        regime_bullish_bars={1},
+        entry_bars=set(),
+        exit_bars=set(),
+        ratchet_bars={},
+    )
+    assert is_leader_regime_allowed(
+        strategy=bullish_leader,
+        symbol="ETH_USDT",
+        leader_regime_enabled=True,
+        leader_regime_symbol="BTC_USDT",
+        leader_candles=h4,
+        leader_bar_index=1,
+        leader_prepared={},
+    ) is True
+    # Missing leader data fails closed for altcoins
+    assert is_leader_regime_allowed(
+        strategy=bullish_leader,
+        symbol="ETH_USDT",
+        leader_regime_enabled=True,
+        leader_regime_symbol="BTC_USDT",
+        leader_candles=None,
+        leader_bar_index=None,
+        leader_prepared=None,
+    ) is False

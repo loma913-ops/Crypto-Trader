@@ -19,6 +19,7 @@ REGISTERED_STRATEGIES: tuple[str, ...] = (
     "keltner_breakout",
     "supertrend_rsi",
     "dual_ema_adx",
+    "custom",
 )
 VALID_STRATEGIES = frozenset(REGISTERED_STRATEGIES)
 VALID_EXCHANGES = frozenset({"poloniex"})
@@ -73,13 +74,15 @@ class ExchangeConfig:
 
 @dataclass(frozen=True)
 class StrategyCommonConfig:
-    """Shared ATR stop, ratchet, and stop-out cooldown parameters across strategies."""
+    """Shared ATR stop, ratchet, leader regime, and cooldown parameters across strategies."""
 
     atr_period: int
     atr_stop_multiplier: Decimal
     stop_ratchet_min_pct: Decimal
     stop_ratchet_min_ticks: int
     reentry_cooldown_bars: int
+    leader_regime_enabled: bool
+    leader_regime_symbol: str
 
 
 @dataclass(frozen=True)
@@ -159,6 +162,23 @@ class DualEmaAdxConfig:
 
 
 @dataclass(frozen=True)
+class CustomStrategyConfig:
+    """Parameters for the custom ADX/DI regime-filtered Supertrend + wide ATR trail strategy."""
+
+    trend_ema_period: int
+    st_atr_period: int
+    st_multiplier: Decimal
+    rsi_period: int
+    rsi_min: Decimal
+    rsi_max: Decimal
+    adx_period: int
+    adx_min: Decimal
+    require_di_bullish: bool
+    require_fresh_flip: bool
+    trail_atr_multiplier: Decimal
+
+
+@dataclass(frozen=True)
 class StrategyConfig:
     """Top-level pluggable strategy configuration."""
 
@@ -170,6 +190,7 @@ class StrategyConfig:
     keltner_breakout: KeltnerBreakoutConfig
     supertrend_rsi: SupertrendRsiConfig
     dual_ema_adx: DualEmaAdxConfig
+    custom: CustomStrategyConfig
 
 
 @dataclass(frozen=True)
@@ -180,6 +201,8 @@ class RiskConfig:
     max_asset_notional_pct: Decimal
     min_quote_reserve_pct: Decimal
     min_notional_buffer_multiplier: Decimal
+    max_open_positions: int
+    max_total_open_risk_pct: Decimal
     daily_loss_halt_pct: Decimal
     max_drawdown_halt_pct: Decimal
     max_consecutive_errors: int
@@ -302,6 +325,16 @@ class IchimokuGridConfig:
 
 
 @dataclass(frozen=True)
+class CustomGridConfig:
+    """Coarse parameter grid for Custom strategy plateau exploration."""
+
+    trend_ema_periods: tuple[int, ...]
+    st_multipliers: tuple[Decimal, ...]
+    adx_mins: tuple[Decimal, ...]
+    trail_atr_multipliers: tuple[Decimal, ...]
+
+
+@dataclass(frozen=True)
 class OptimizerConfig:
     """Anti-overfitting Train/Holdout plateau explorer settings and coarse grids."""
 
@@ -321,6 +354,7 @@ class OptimizerConfig:
     supertrend_rsi: SupertrendRsiGridConfig
     dual_ema_adx: DualEmaAdxGridConfig
     ichimoku: IchimokuGridConfig
+    custom: CustomGridConfig
 
 
 @dataclass(frozen=True)
@@ -673,6 +707,15 @@ def _active_strategy_warmup_bars(strategy: StrategyConfig) -> int:
             (2 * p_de.adx_period) + 1,
             atr_warmup,
         )
+    if name == "custom":
+        p_cu = strategy.custom
+        return max(
+            p_cu.trend_ema_period,
+            p_cu.st_atr_period + 2,
+            p_cu.rsi_period + 1,
+            (2 * p_cu.adx_period) + 1,
+            atr_warmup,
+        )
     raise ConfigError(f"Unsupported active_strategy: {name!r}")
 
 
@@ -708,6 +751,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     st_keltner_tbl = _require_section(st_tbl, "keltner_breakout")
     st_supertrend_tbl = _require_section(st_tbl, "supertrend_rsi")
     st_dual_ema_tbl = _require_section(st_tbl, "dual_ema_adx")
+    st_custom_tbl = _require_section(st_tbl, "custom")
     rk_tbl = _require_section(raw, "risk")
     exec_tbl = _require_section(raw, "execution")
     fb_tbl = _require_section(raw, "firebase")
@@ -800,6 +844,13 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             f"strategy.active_strategy must be one of {sorted(VALID_STRATEGIES)}, got {active_strategy!r}"
         )
 
+    leader_regime_enabled = _req_bool(st_common_tbl, "strategy.common", "leader_regime_enabled")
+    leader_regime_symbol = _req_str(st_common_tbl, "strategy.common", "leader_regime_symbol")
+    if leader_regime_enabled and leader_regime_symbol not in watchlist:
+        raise ConfigError(
+            f"strategy.common.leader_regime_symbol {leader_regime_symbol!r} must be in exchange.watchlist {list(watchlist)}"
+        )
+
     common = StrategyCommonConfig(
         atr_period=_req_int(st_common_tbl, "strategy.common", "atr_period", min_val=2),
         atr_stop_multiplier=_req_decimal(st_common_tbl, "strategy.common", "atr_stop_multiplier", gt=Decimal("0")),
@@ -808,6 +859,8 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         stop_ratchet_min_ticks=_req_int(st_common_tbl, "strategy.common", "stop_ratchet_min_ticks", min_val=1),
         reentry_cooldown_bars=_req_int(st_common_tbl, "strategy.common", "reentry_cooldown_bars", min_val=0),
+        leader_regime_enabled=leader_regime_enabled,
+        leader_regime_symbol=leader_regime_symbol,
     )
 
     mtf_enabled = _req_bool(st_mtf_tbl, "strategy.mtf", "enabled")
@@ -908,6 +961,34 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         require_fresh_signal=_req_bool(st_dual_ema_tbl, "strategy.dual_ema_adx", "require_fresh_signal"),
     )
 
+    custom_rsi_min = _req_decimal(
+        st_custom_tbl, "strategy.custom", "rsi_min", ge=Decimal("0"), lt=Decimal("100")
+    )
+    custom_rsi_max = _req_decimal(
+        st_custom_tbl, "strategy.custom", "rsi_max", gt=Decimal("0"), le=Decimal("100")
+    )
+    if custom_rsi_min >= custom_rsi_max:
+        raise ConfigError(
+            f"strategy.custom: require rsi_min < rsi_max, got {custom_rsi_min} >= {custom_rsi_max}"
+        )
+    custom = CustomStrategyConfig(
+        trend_ema_period=_req_int(st_custom_tbl, "strategy.custom", "trend_ema_period", min_val=2),
+        st_atr_period=_req_int(st_custom_tbl, "strategy.custom", "st_atr_period", min_val=2),
+        st_multiplier=_req_decimal(st_custom_tbl, "strategy.custom", "st_multiplier", gt=Decimal("0")),
+        rsi_period=_req_int(st_custom_tbl, "strategy.custom", "rsi_period", min_val=2),
+        rsi_min=custom_rsi_min,
+        rsi_max=custom_rsi_max,
+        adx_period=_req_int(st_custom_tbl, "strategy.custom", "adx_period", min_val=2),
+        adx_min=_req_decimal(
+            st_custom_tbl, "strategy.custom", "adx_min", ge=Decimal("0"), lt=Decimal("100")
+        ),
+        require_di_bullish=_req_bool(st_custom_tbl, "strategy.custom", "require_di_bullish"),
+        require_fresh_flip=_req_bool(st_custom_tbl, "strategy.custom", "require_fresh_flip"),
+        trail_atr_multiplier=_req_decimal(
+            st_custom_tbl, "strategy.custom", "trail_atr_multiplier", gt=Decimal("0")
+        ),
+    )
+
     strategy = StrategyConfig(
         active_strategy=active_strategy,
         common=common,
@@ -917,6 +998,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         keltner_breakout=keltner_breakout,
         supertrend_rsi=supertrend_rsi,
         dual_ema_adx=dual_ema_adx,
+        custom=custom,
     )
     active_warmup = _active_strategy_warmup_bars(strategy)
     if active_warmup + 2 > exchange.candles_per_page:
@@ -925,11 +1007,24 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             f"(warmup={active_warmup} + 2), exceeding exchange.candles_per_page ({exchange.candles_per_page})"
         )
 
+    risk_per_trade_pct = _req_decimal(rk_tbl, "risk", "risk_per_trade_pct", gt=Decimal("0"), lt=Decimal("1"))
+    max_open_positions = _req_int(rk_tbl, "risk", "max_open_positions", min_val=1)
+    max_total_open_risk_pct = _req_decimal(
+        rk_tbl, "risk", "max_total_open_risk_pct", gt=Decimal("0"), le=Decimal("1")
+    )
+    if max_total_open_risk_pct < risk_per_trade_pct:
+        raise ConfigError(
+            f"risk: require max_total_open_risk_pct >= risk_per_trade_pct, "
+            f"got {max_total_open_risk_pct} < {risk_per_trade_pct}"
+        )
+
     risk = RiskConfig(
-        risk_per_trade_pct=_req_decimal(rk_tbl, "risk", "risk_per_trade_pct", gt=Decimal("0"), lt=Decimal("1")),
+        risk_per_trade_pct=risk_per_trade_pct,
         max_asset_notional_pct=_req_decimal(rk_tbl, "risk", "max_asset_notional_pct", gt=Decimal("0"), le=Decimal("1")),
         min_quote_reserve_pct=_req_decimal(rk_tbl, "risk", "min_quote_reserve_pct", ge=Decimal("0"), lt=Decimal("1")),
         min_notional_buffer_multiplier=_req_decimal(rk_tbl, "risk", "min_notional_buffer_multiplier", ge=Decimal("1")),
+        max_open_positions=max_open_positions,
+        max_total_open_risk_pct=max_total_open_risk_pct,
         daily_loss_halt_pct=_req_decimal(rk_tbl, "risk", "daily_loss_halt_pct", gt=Decimal("0"), lt=Decimal("1")),
         max_drawdown_halt_pct=_req_decimal(rk_tbl, "risk", "max_drawdown_halt_pct", gt=Decimal("0"), lt=Decimal("1")),
         max_consecutive_errors=_req_int(rk_tbl, "risk", "max_consecutive_errors", min_val=1),
@@ -1208,6 +1303,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     opt_st_tbl = _require_section(opt_tbl, "supertrend_rsi")
     opt_de_tbl = _require_section(opt_tbl, "dual_ema_adx")
     opt_ich_tbl = _require_section(opt_tbl, "ichimoku")
+    opt_custom_tbl = _require_section(opt_tbl, "custom")
 
     raw_period_sets = _require_key(opt_ich_tbl, "optimizer.ichimoku", "period_sets")
     if not isinstance(raw_period_sets, list) or not raw_period_sets:
@@ -1329,6 +1425,18 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 opt_ich_tbl, "optimizer.ichimoku", "require_chikou_above_price"
             ),
             exit_modes=ich_exit_modes,
+        ),
+        custom=CustomGridConfig(
+            trend_ema_periods=_req_int_list(opt_custom_tbl, "optimizer.custom", "trend_ema_periods", min_val=2),
+            st_multipliers=_req_decimal_list(
+                opt_custom_tbl, "optimizer.custom", "st_multipliers", gt=Decimal("0")
+            ),
+            adx_mins=_req_decimal_list(
+                opt_custom_tbl, "optimizer.custom", "adx_mins", gt=None, ge=Decimal("0"), lt=Decimal("100")
+            ),
+            trail_atr_multipliers=_req_decimal_list(
+                opt_custom_tbl, "optimizer.custom", "trail_atr_multipliers", gt=Decimal("0")
+            ),
         ),
     )
 

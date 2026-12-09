@@ -36,6 +36,8 @@ def _common_cfg() -> StrategyCommonConfig:
         stop_ratchet_min_pct=Decimal("0.005"),
         stop_ratchet_min_ticks=2,
         reentry_cooldown_bars=2,
+        leader_regime_enabled=False,
+        leader_regime_symbol="BTC_USDT",
     )
 
 

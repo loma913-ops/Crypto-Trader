@@ -14,7 +14,7 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 
 ## 1. Key Features
 
-- **Pluggable Strategy Registry & MTF Mode:** Five config-selected pure-Python `Decimal` strategies (`supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, and strictly causal `ichimoku`) with optional composable Multi-Timeframe (MTF) execution (`HOUR_4` regime/exits/ATR stops + `HOUR_1` entry timing).
+- **Pluggable Strategy Registry & MTF Mode:** Six config-selected pure-Python `Decimal` strategies (`custom`, `supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, and strictly causal `ichimoku`) with optional composable Multi-Timeframe (MTF) execution (`HOUR_4` regime/exits/ATR stops + `HOUR_1` entry timing).
 - **Portable Exchange Layer:** Isolated `ExchangeAdapter` interface with a full Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private), a conservative Firestore-backed `PaperAdapter` for `SHADOW` mode, and shared `TokenBucketRateLimiter` + `Retry-After` handling.
 - **Fail-Closed LLM Veto Gate:** On-demand `gemini-3.8-flash` (`google-genai`) qualitative filter fed by `defusedxml`-sanitized keyless RSS feeds and Poloniex venue health flags, failing closed on outages or invalid JSON.
 - **Transactional Firestore State & Lockdown:** Native UTC `Timestamp` persistence, optimistic `revision` concurrency, append-only position event ledgers, and deny-all client `firestore.rules`.
@@ -31,7 +31,7 @@ flowchart TD
     subgraph CORE["Cloud Run Functions 2nd Gen (python313, europe-west4)"]
         LOOP --> RECON["core/reconciler.py (Balances, Cashflows, Stops, Dust)"]
         RECON --> EXEC["core/executor.py (Strategy-Agnostic Orchestrator)"]
-        EXEC --> STRAT["core/strategies/ (supertrend_rsi + Risk Engine)"]
+        EXEC --> STRAT["core/strategies/ (custom + Risk Engine)"]
         EXEC --> VETO["llm/veto_gate.py (gemini-3.8-flash Fail-Closed)"]
         VETO --> NEWS["llm/news_fetcher.py (defusedxml RSS + Venue Health)"]
         TG_FN --> TG["ops/telegram.py (Auth + 7 Commands + Alerts)"]
@@ -86,7 +86,7 @@ Crypto-Trader/
 ├── backtest/
 │   ├── fetch_candles.py                # Paginated OHLCV & /markets downloader (uses configured candle_interval)
 │   ├── run_backtest.py                 # Active-strategy Stage 1 report
-│   ├── compare_strategies.py           # Side-by-side 5-strategy comparison report
+│   ├── compare_strategies.py           # Side-by-side 6-strategy comparison report
 │   └── optimize_strategies.py          # Anti-overfitting 70/30 Train/Holdout plateau explorer
 ├── scripts/
 │   ├── prepare_deploy.py               # Validates config, bundles agent_config.toml, exports requirements.txt
@@ -95,7 +95,7 @@ Crypto-Trader/
 ├── reports/
 │   ├── strategy_backtest_summary.md    # Active strategy validation & Canary feasibility summary
 │   ├── strategy_backtest_trades.md     # Full chronological buy/sell trade log for visual inspection
-│   ├── strategy_comparison.md          # Head-to-head 5-strategy comparison report
+│   ├── strategy_comparison.md          # Head-to-head 6-strategy comparison report
 │   └── optimization_report.md          # Read-only plateau optimization & Holdout verdicts
 ├── tests/                              # Stage 1 + Stage 2 Pytest unit and integration test suite
 ├── firestore.rules                     # Strict backend-only deny-all client SDK security rules
@@ -142,9 +142,11 @@ uv run python -m backtest.compare_strategies
 uv run python -m backtest.optimize_strategies
 ```
 
-To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
+To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"custom"`, `"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
 
 To switch the trading timeframe across backtesting, comparison, optimization, and live/shadow execution, update `exchange.candle_interval` (default `"HOUR_1"`), `[strategy.mtf]` (`enabled = true`, `regime_interval = "HOUR_4"`, `allow_regime_bar_entry = true`), and `firebase.schedule_cron` (default `"1 * * * *"`) in `config/agent_config.toml`. `candle_interval_seconds`, candle cache filenames, CAGR scaling, cooldown durations, and day-based walk-forward bar counts (`backtest.walk_forward_*_days`) adjust automatically.
+
+An optional cross-asset leader regime gate (`[strategy.common]` `leader_regime_enabled = true`, `leader_regime_symbol = "BTC_USDT"`) requires the leader symbol's higher-timeframe regime to be bullish before opening altcoin positions while never blocking entries on the leader symbol itself.
 
 ## 5. Risk Configuration & Profiles
 
@@ -156,6 +158,8 @@ Position sizing and portfolio circuit breakers are configured under `[risk]` in 
 - **`max_asset_notional_pct`:** Hard cap on the notional size of any single position as a fraction of effective equity.
 - **`min_quote_reserve_pct`:** Minimum share of effective equity kept uninvested in `USDT` (new entries only spend free `USDT` above this reserve, after setting aside estimated entry fees).
 - **`min_notional_buffer_multiplier`:** Safety multiplier above Poloniex's `minAmount` (`1.05` requires at least `$1.05` on a `$1.00` minimum) to avoid orders that become untradable dust after fees or rounding.
+- **`max_open_positions`:** Maximum number of concurrent open positions allowed across the portfolio.
+- **`max_total_open_risk_pct`:** Maximum aggregate mark-to-market stop-loss risk across all open positions as a fraction of effective equity (new entries are scaled down or blocked once the portfolio open-risk budget is reached).
 - **`daily_loss_halt_pct`:** Equity drop from the daily baseline that triggers a `FINANCIAL` halt (`HALTED_SOFT`), requiring `/resume confirm <nonce>` in Telegram.
 - **`max_drawdown_halt_pct`:** Equity drop from the portfolio High-Water Mark (`hwm_usdt`, adjusted for manual cashflows) that triggers a `FINANCIAL` halt (`HALTED_SOFT`).
 - **`max_consecutive_errors`:** Number of consecutive cycle/API/reconciliation errors that triggers an `OPERATIONAL` halt (`HALTED_SOFT`).
@@ -170,8 +174,10 @@ Copy one of the profiles below into `[risk]` in `config/agent_config.toml` to ad
 | `max_asset_notional_pct` | `"0.25"` (25%) | `"0.35"` (35%) | `"0.50"` (50%) |
 | `min_quote_reserve_pct` | `"0.15"` (15%) | `"0.10"` (10%) | `"0.05"` (5%) |
 | `min_notional_buffer_multiplier` | `"1.05"` | `"1.05"` (keep) | `"1.05"` (keep) |
+| `max_open_positions` | `3` | `3` | `4` |
+| `max_total_open_risk_pct` | `"0.025"` (2.5%) | `"0.045"` (4.5%) | `"0.080"` (8.0%) |
 | `daily_loss_halt_pct` | `"0.05"` (5%) | `"0.08"` (8%) | `"0.12"` (12%) |
-| `max_drawdown_halt_pct` | `"0.15"` (15%) | `"0.25"` (25%) | `"0.35"` (35%) |
+| `max_drawdown_halt_pct` | `"0.20"` (20%) | `"0.25"` (25%) | `"0.35"` (35%) |
 | `max_consecutive_errors` | `3` | `3` (keep) | `3` (keep) |
 
 > **Note:** When increasing `risk_per_trade_pct` and `max_asset_notional_pct`, widen `daily_loss_halt_pct` and `max_drawdown_halt_pct` proportionally so normal volatility does not repeatedly trip `HALTED_SOFT`. Keep `min_notional_buffer_multiplier` and `max_consecutive_errors` unchanged, as they are execution and API safety guards rather than risk-appetite controls.

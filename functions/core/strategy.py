@@ -8,6 +8,7 @@ from core.strategies.base import (
     evaluate_atr_ratchet,
     rank_entry_candidates,
 )
+from core.strategies.custom import CustomStrategy
 from core.strategies.donchian_ema import DonchianEmaStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
 from core.strategies.ichimoku import IchimokuStrategy, compute_ichimoku_components
@@ -26,6 +27,7 @@ from core.strategies.mtf import (
     build_regime_index_map,
     evaluate_mtf_entry,
     evaluate_mtf_open,
+    is_leader_regime_allowed,
     is_regime_bar_close,
     latest_closed_regime_index,
 )
@@ -33,6 +35,7 @@ from core.strategies.registry import build_strategy, list_registered_strategies
 from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 __all__ = [
+    "CustomStrategy",
     "DonchianEmaStrategy",
     "DualEmaAdxStrategy",
     "EntryCandidate",
@@ -56,6 +59,7 @@ __all__ = [
     "evaluate_atr_ratchet",
     "evaluate_mtf_entry",
     "evaluate_mtf_open",
+    "is_leader_regime_allowed",
     "is_regime_bar_close",
     "latest_closed_regime_index",
     "list_registered_strategies",

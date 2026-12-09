@@ -22,7 +22,7 @@ from core.reconciler import reconcile_state
 from core.strategies.base import EntryCandidate, ExitSignal
 from llm.news_fetcher import NewsFetchResult
 from llm.veto_gate import VetoOutcome
-from ops.store import FirestoreStore
+from ops.store import FirestoreStore, PositionEventDoc
 from tests.fakes import FakeFirestoreClient
 
 
@@ -621,3 +621,149 @@ def test_execute_flatten_survives_single_symbol_orderbook_error() -> None:
     assert any("BTC_USDT: orderbook timeout" in e for e in res.errors)
     assert any(item.startswith("ETH_USDT:") for item in res.liquidated_symbols)
     assert store.load_runtime_config().halted is True
+
+
+def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = load_config()
+    cfg = replace(cfg, strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)))
+    now = datetime(2026, 12, 7, 16, 1, tzinfo=timezone.utc)
+    start_dt = now - timedelta(hours=4 * 12)
+    candles = {s: _make_candles(12, start_dt=start_dt) for s in cfg.exchange.watchlist}
+
+    class _CountingVetoGate(_StubVetoGate):
+        def __init__(self) -> None:
+            super().__init__("APPROVE")
+            self.calls = 0
+
+        def evaluate(self, **kwargs: Any) -> VetoOutcome:
+            self.calls += 1
+            return super().evaluate(**kwargs)
+
+    class _LeaderAndMultiEntryStrategy(_StubStrategy):
+        def __init__(self, *, leader_bullish: bool, entry_syms: set[str]) -> None:
+            super().__init__()
+            self._leader_bullish = leader_bullish
+            self._entry_syms = entry_syms
+
+        def is_regime_bullish(self, *, candles: Sequence[Candle], bar_index: int, prepared: Any) -> bool:
+            return self._leader_bullish
+
+        def evaluate_entry(
+            self,
+            *,
+            symbol: str,
+            candles: Sequence[Candle],
+            bar_index: int,
+            prepared: Any,
+            has_open_position: bool,
+            cooldown_remaining_bars: int,
+        ) -> EntryCandidate | None:
+            if symbol in self._entry_syms and not has_open_position and cooldown_remaining_bars == 0:
+                return EntryCandidate(
+                    symbol=symbol,
+                    strategy_name=self.name,
+                    close=candles[bar_index].close,
+                    atr_value=Decimal("2"),
+                    breakout_score=Decimal("2.0"),
+                    initial_stop_price=candles[bar_index].close - Decimal("6"),
+                )
+            return None
+
+    # 1. Bearish BTC_USDT blocks ETH_USDT before candidate or LLM veto evaluation
+    db1 = FakeFirestoreClient(clock_fn=lambda: now)
+    store1 = FirestoreStore(db1, now_fn=lambda: now)
+    store1.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    ex1 = _MockExchange(
+        balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))},
+        candles=candles,
+    )
+    veto1 = _CountingVetoGate()
+    monkeypatch.setattr(
+        "core.executor.build_strategy",
+        lambda *_: _LeaderAndMultiEntryStrategy(leader_bullish=False, entry_syms={"ETH_USDT"}),
+    )
+    res1 = run_trading_cycle(
+        config=cfg,
+        adapter=ex1,
+        store=store1,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=veto1,  # type: ignore[arg-type]
+        now_fn=lambda: now,
+        sleeper=lambda _: None,
+    )
+    assert veto1.calls == 0
+    assert res1.actions == ()
+    assert store1.load_cycle_snapshot(cfg.exchange.watchlist).positions["ETH_USDT"].status == "FLAT"
+
+    # 2. Portfolio max_open_positions=3 blocks 4th candidate before LLM veto
+    db2 = FakeFirestoreClient(clock_fn=lambda: now)
+    store2 = FirestoreStore(db2, now_fn=lambda: now)
+    store2.bootstrap_initial_state(
+        symbols=cfg.exchange.watchlist,
+        quote_currency="USDT",
+        initial_capital_usdt=Decimal("400.00"),
+    )
+    snap2 = store2.load_cycle_snapshot(cfg.exchange.watchlist)
+    for open_sym in ("BTC_USDT", "ETH_USDT", "SOL_USDT"):
+        store2.upsert_position_and_event(
+            open_sym,
+            snap2.positions[open_sym].revision,
+            status="OPEN",
+            strategy_name="stub_strat",
+            qty=Decimal("0.5"),
+            entry_price=Decimal("100"),
+            entry_fee_usdt=Decimal("0.1"),
+            entry_at=now - timedelta(hours=4),
+            smart_order_id=f"stp_{open_sym}",
+            stop_price=Decimal("98"),
+            initial_stop_price=Decimal("98"),
+            cooldown_until_candle_at=None,
+            event=PositionEventDoc(
+                f"ev_{open_sym}",
+                "ENTRY_OPENED",
+                "stub_strat",
+                "",
+                Decimal("0.5"),
+                Decimal("100"),
+                Decimal("0.1"),
+                Decimal("0"),
+                f"stp_{open_sym}",
+                f"cid_{open_sym}",
+            ),
+        )
+    ex2 = _MockExchange(
+        balances={
+            "USDT": Balance("USDT", Decimal("250.00"), Decimal("0")),
+            "BTC": Balance("BTC", Decimal("0.5"), Decimal("0")),
+            "ETH": Balance("ETH", Decimal("0.5"), Decimal("0")),
+            "SOL": Balance("SOL", Decimal("0.5"), Decimal("0")),
+        },
+        candles=candles,
+    )
+    ex2.stops = {
+        f"stp_{s}": StopOrder(f"stp_{s}", f"cid_{s}", s, "SELL", Decimal("0.5"), Decimal("98"), "PENDING")
+        for s in ("BTC_USDT", "ETH_USDT", "SOL_USDT")
+    }
+    veto2 = _CountingVetoGate()
+    monkeypatch.setattr(
+        "core.executor.build_strategy",
+        lambda *_: _LeaderAndMultiEntryStrategy(leader_bullish=True, entry_syms={"LINK_USDT"}),
+    )
+    res2 = run_trading_cycle(
+        config=cfg,
+        adapter=ex2,
+        store=store2,
+        news_fetcher=_StubNewsFetcher(),  # type: ignore[arg-type]
+        veto_gate=veto2,  # type: ignore[arg-type]
+        now_fn=lambda: now,
+        sleeper=lambda _: None,
+    )
+    assert veto2.calls == 0
+    assert any(a["action"] == "MAX_OPEN_POSITIONS_REACHED" and a["symbol"] == "LINK_USDT" for a in res2.actions)
+    assert store2.load_cycle_snapshot(cfg.exchange.watchlist).positions["LINK_USDT"].status == "FLAT"

@@ -362,6 +362,10 @@ def build_grid_candidates(strategy_name: str, cfg: AgentConfig) -> list[GridCand
                             require_di_bullish=base.require_di_bullish,
                             require_fresh_flip=base.require_fresh_flip,
                             trail_atr_multiplier=trail_mult,
+                            trail_step1_r=base.trail_step1_r,
+                            trail_step1_atr_multiplier=base.trail_step1_atr_multiplier,
+                            trail_step2_r=base.trail_step2_r,
+                            trail_step2_atr_multiplier=base.trail_step2_atr_multiplier,
                         )
                         toml = (
                             "[strategy.custom]\n"
@@ -375,7 +379,11 @@ def build_grid_candidates(strategy_name: str, cfg: AgentConfig) -> list[GridCand
                             f'adx_min = "{adx_min}"\n'
                             f"require_di_bullish = {'true' if base.require_di_bullish else 'false'}\n"
                             f"require_fresh_flip = {'true' if base.require_fresh_flip else 'false'}\n"
-                            f'trail_atr_multiplier = "{trail_mult}"'
+                            f'trail_atr_multiplier = "{trail_mult}"\n'
+                            f'trail_step1_r = "{base.trail_step1_r}"\n'
+                            f'trail_step1_atr_multiplier = "{base.trail_step1_atr_multiplier}"\n'
+                            f'trail_step2_r = "{base.trail_step2_r}"\n'
+                            f'trail_step2_atr_multiplier = "{base.trail_step2_atr_multiplier}"'
                         )
                         out.append(
                             GridCandidate(

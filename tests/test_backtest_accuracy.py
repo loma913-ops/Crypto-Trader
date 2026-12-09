@@ -87,6 +87,9 @@ class _OneShotStrategy:
         prepared: Any,
         current_stop_price: Decimal,
         tick_size: Decimal,
+        entry_price: Decimal | None = None,
+        initial_stop_price: Decimal | None = None,
+        peak_price: Decimal | None = None,
     ) -> ExitSignal | RatchetSignal | None:
         return None
 

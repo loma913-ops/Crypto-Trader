@@ -245,6 +245,11 @@ def run_trading_cycle(
                 candles = candles_by_symbol[sym]
                 bar_idx = len(candles) - 1
                 rules = market_rules[sym]
+                entry_ms = int(pos.entry_at.timestamp() * 1000) if pos.entry_at is not None else 0
+                peak_px = max(
+                    [pos.entry_price]
+                    + [c.high for c in candles if c.close_time_ms >= entry_ms]
+                )
                 if mtf_enabled:
                     regime_candles = regime_candles_by_symbol[sym]
                     regime_idx = latest_closed_regime_index(candles[bar_idx], regime_candles)
@@ -257,6 +262,9 @@ def run_trading_cycle(
                         regime_prepared=regime_prepared_by_sym[sym],
                         current_stop_price=pos.stop_price,
                         tick_size=rules.tick_size,
+                        entry_price=pos.entry_price,
+                        initial_stop_price=pos.initial_stop_price,
+                        peak_price=peak_px,
                     )
                 else:
                     decision = strategy.evaluate_open(
@@ -266,6 +274,9 @@ def run_trading_cycle(
                         prepared=prepared_by_sym[sym],
                         current_stop_price=pos.stop_price,
                         tick_size=rules.tick_size,
+                        entry_price=pos.entry_price,
+                        initial_stop_price=pos.initial_stop_price,
+                        peak_price=peak_px,
                     )
 
                 if isinstance(decision, ExitSignal):

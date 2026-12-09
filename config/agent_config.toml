@@ -90,6 +90,10 @@ adx_min = "21"
 require_di_bullish = true
 require_fresh_flip = true
 trail_atr_multiplier = "4.5"
+trail_step1_r = "2.5"
+trail_step1_atr_multiplier = "3.0"
+trail_step2_r = "4.0"
+trail_step2_atr_multiplier = "2.0"
 
 [risk]
 risk_per_trade_pct = "0.010"

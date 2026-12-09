@@ -1,6 +1,6 @@
 # Anti-Overfitting Strategy Optimization Report
 
-- **Generated:** 2026-12-09 13:04 UTC
+- **Generated:** 2026-12-09 13:40 UTC
 - **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), net-liquidation end valuation
 - **Train Window (70%):** `2024-09-20` to `2026-04-10` (13600 bars) | Equal-Weight B&H: `-14.74%` (MaxDD `61.23%`)
@@ -17,7 +17,7 @@
 | `supertrend_rsi` | 56/72 (56 robust) | -0.95% (DD 11.5%) | `t_ema=150, st=20x4.0, rsi=45-80` | +9.65% / 12.0% / 1.22 | -6.57% / 12.3% / 0.66 / $-66.15 | **CAUTION (DEFENSIVE_ONLY)** |
 | `dual_ema_adx` | 36/54 (36 robust) | -7.13% (DD 9.7%) | `t_ema=200, ema=15/65, adx>=20` | +14.57% / 12.6% / 1.41 | -2.28% / 8.9% / 0.85 / $-43.71 | **CAUTION (DEFENSIVE_ONLY)** |
 | `ichimoku` | 2/24 (0 robust) | -1.47% (DD 9.1%) | `crypto_15_45_90_30, fk=1, ch=1, ex=kumo_break` | +0.81% / 19.9% / 1.02 | -1.05% / 9.3% / 0.93 / $-31.66 | **FAIL (NO_ROBUST_PLATEAU)** |
-| `custom` | 36/54 (36 robust) | -0.40% (DD 7.3%) | `t_ema=200, st=4.0, adx>=21, trail=4.5` | +18.27% / 7.4% / 2.53 | +1.44% / 5.8% / 1.25 / $-20.72 | **PASS** |
+| `custom` | 31/54 (31 robust) | +2.87% (DD 5.1%) | `t_ema=200, st=4.0, adx>=21, trail=4.5` | +23.05% / 6.3% / 2.49 | +2.87% / 5.1% / 1.44 / $-23.51 | **PASS** |
 
 ## 2. Per-Strategy Top Plateau Candidates vs. Current Config
 
@@ -66,14 +66,14 @@
 | `crypto_15_45_90_30, fk=0, ch=1, ex=kumo_break` | -0.09 | 33% (6) | +4.17% (16.7%, PF 1.03, 139t) | +6.87% (8.7%, PF 1.45, 49t, $-25.26) | FAIL (NO_ROBUST_PLATEAU) (nbr_prof<50%) |
 | `crypto_20_60_120_30, fk=0, ch=1, ex=kumo_break` | -0.12 | 20% (5) | -2.54% (17.1%, PF 0.95, 129t) | +0.22% (8.6%, PF 1.01, 48t, $-26.76) | FAIL (NO_ROBUST_PLATEAU) (nbr_prof<50%, train_return<=0) |
 
-### `custom` (Grid: 54 variants, 36 profitable on Train, 36 passed all guardrails)
+### `custom` (Grid: 54 variants, 31 profitable on Train, 31 passed all guardrails)
 
 | Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |
 | --- | --- | --- | --- | --- | --- |
-| *Current Config* | N/A | N/A | +14.61% (9.7%, PF 1.84, 40t) | -0.40% (7.3%, PF 0.94, 17t, $-25.46) | BASELINE |
-| `t_ema=200, st=4.0, adx>=21, trail=4.5` | 2.24 | 100% (6) | +18.27% (7.4%, PF 2.53, 28t) | +1.44% (5.8%, PF 1.25, 14t, $-20.72) | PASS |
-| `t_ema=200, st=4.0, adx>=21, trail=4.0` | 2.08 | 100% (5) | +16.03% (7.0%, PF 2.25, 33t) | +2.27% (5.4%, PF 1.40, 14t, $-19.52) | PASS |
-| `t_ema=150, st=4.0, adx>=21, trail=4.5` | 2.04 | 100% (6) | +16.61% (7.7%, PF 2.23, 30t) | -2.21% (7.1%, PF 0.76, 17t, $-35.02) | CAUTION (DEFENSIVE_ONLY) |
+| *Current Config* | N/A | N/A | +23.05% (6.3%, PF 2.49, 34t) | +2.87% (5.1%, PF 1.44, 15t, $-23.51) | BASELINE |
+| `t_ema=200, st=4.0, adx>=21, trail=4.5` | 2.90 | 100% (6) | +23.05% (6.3%, PF 2.49, 34t) | +2.87% (5.1%, PF 1.44, 15t, $-23.51) | PASS |
+| `t_ema=200, st=4.0, adx>=21, trail=4.0` | 2.79 | 100% (5) | +17.74% (4.9%, PF 2.35, 34t) | +3.11% (4.9%, PF 1.48, 15t, $-22.64) | PASS |
+| `t_ema=200, st=4.0, adx>=21, trail=5.0` | 2.71 | 100% (5) | +21.63% (5.9%, PF 2.39, 33t) | +3.02% (5.1%, PF 1.48, 15t, $-22.94) | PASS |
 
 ## 3. Candidate TOML Blocks for Human Review (PASS / CAUTION Only)
 
@@ -137,5 +137,9 @@ adx_min = "21"
 require_di_bullish = true
 require_fresh_flip = true
 trail_atr_multiplier = "4.5"
+trail_step1_r = "2.5"
+trail_step1_atr_multiplier = "3.0"
+trail_step2_r = "4.0"
+trail_step2_atr_multiplier = "2.0"
 ```
 

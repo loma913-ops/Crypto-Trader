@@ -178,6 +178,9 @@ def evaluate_mtf_open(
     regime_prepared: Any,
     current_stop_price: Decimal,
     tick_size: Decimal,
+    entry_price: Decimal | None = None,
+    initial_stop_price: Decimal | None = None,
+    peak_price: Decimal | None = None,
 ) -> ExitSignal | RatchetSignal | None:
     """Evaluate higher-timeframe exits and ATR ratchets strictly on higher-timeframe bar closes."""
     if regime_bar_index is None or regime_bar_index < 0 or regime_bar_index >= len(regime_candles):
@@ -192,4 +195,7 @@ def evaluate_mtf_open(
         prepared=regime_prepared,
         current_stop_price=current_stop_price,
         tick_size=tick_size,
+        entry_price=entry_price,
+        initial_stop_price=initial_stop_price,
+        peak_price=peak_price,
     )

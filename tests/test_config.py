@@ -62,8 +62,12 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.backtest.min_viable_canary_trades == 5
     assert cfg.strategy.custom.trend_ema_period == 200
     assert cfg.strategy.custom.st_multiplier == Decimal("4.0")
-    assert cfg.strategy.custom.adx_min == Decimal("18")
+    assert cfg.strategy.custom.adx_min == Decimal("21")
     assert cfg.strategy.custom.trail_atr_multiplier == Decimal("4.5")
+    assert cfg.strategy.custom.trail_step1_r == Decimal("2.5")
+    assert cfg.strategy.custom.trail_step1_atr_multiplier == Decimal("3.0")
+    assert cfg.strategy.custom.trail_step2_r == Decimal("4.0")
+    assert cfg.strategy.custom.trail_step2_atr_multiplier == Decimal("2.0")
     assert cfg.comparison.strategies == (
         "donchian_ema",
         "ichimoku",
@@ -295,3 +299,11 @@ def test_leader_regime_and_portfolio_risk_config_validation(tmp_path: Path) -> N
     )
     with pytest.raises(ConfigError, match="max_total_open_risk_pct"):
         load_config(bad_risk_budget)
+
+    bad_steps = tmp_path / "bad_trail_steps.toml"
+    bad_steps.write_text(
+        raw_toml.replace('trail_step1_r = "2.5"', 'trail_step1_r = "4.5"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="trail_step1_r < trail_step2_r"):
+        load_config(bad_steps)

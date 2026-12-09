@@ -247,6 +247,10 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
             require_di_bullish=True,
             require_fresh_flip=True,
             trail_atr_multiplier=Decimal("4.5"),
+            trail_step1_r=Decimal("2.5"),
+            trail_step1_atr_multiplier=Decimal("3.0"),
+            trail_step2_r=Decimal("4.0"),
+            trail_step2_atr_multiplier=Decimal("2.0"),
         ),
         common=_common_cfg(),
     )
@@ -305,6 +309,35 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
     atr_5 = prep.stop_atrs[5]
     assert atr_5 is not None
     assert ratchet.new_stop_price == Decimal("128") - (Decimal("4.5") * atr_5)
+
+    # Stepped profit-lock tightens trail multiplier at >= 2.5R (3.0 ATR) and >= 4.0R (2.0 ATR)
+    ratchet_step1 = strat.evaluate_open(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=5,
+        prepared=prep,
+        current_stop_price=Decimal("40"),
+        tick_size=Decimal("0.01"),
+        entry_price=Decimal("100"),
+        initial_stop_price=Decimal("90"),
+        peak_price=Decimal("125"),  # 2.5R
+    )
+    assert isinstance(ratchet_step1, RatchetSignal)
+    assert ratchet_step1.new_stop_price == Decimal("128") - (Decimal("3.0") * atr_5)
+
+    ratchet_step2 = strat.evaluate_open(
+        symbol="SOL_USDT",
+        candles=candles,
+        bar_index=5,
+        prepared=prep,
+        current_stop_price=Decimal("40"),
+        tick_size=Decimal("0.01"),
+        entry_price=Decimal("100"),
+        initial_stop_price=Decimal("90"),
+        peak_price=Decimal("140"),  # 4.0R
+    )
+    assert isinstance(ratchet_step2, RatchetSignal)
+    assert ratchet_step2.new_stop_price == Decimal("128") - (Decimal("2.0") * atr_5)
 
     # Bearish Supertrend flip triggers trend exit
     exit_sig = strat.evaluate_open(

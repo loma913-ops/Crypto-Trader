@@ -152,6 +152,9 @@ class _ControlledMtfStrategy:
         prepared: Any,
         current_stop_price: Decimal,
         tick_size: Decimal,
+        entry_price: Decimal | None = None,
+        initial_stop_price: Decimal | None = None,
+        peak_price: Decimal | None = None,
     ) -> ExitSignal | RatchetSignal | None:
         close = candles[bar_index].close
         if bar_index in self._exit_bars:

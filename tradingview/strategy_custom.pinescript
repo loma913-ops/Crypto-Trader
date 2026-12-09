@@ -19,7 +19,11 @@ reqFresh    = input.bool(true, "Require Fresh Supertrend Flip", group=grpCore)
 grpRisk     = "Stops & Trailing Ratchet"
 commonAtr   = input.int(14, "Stop ATR Period", minval=2, group=grpRisk)
 initAtrMult = input.float(3.0, "Initial Stop ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
-trailMult   = input.float(4.5, "Trailing Ratchet ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
+trailMult   = input.float(4.5, "Trailing Ratchet ATR Multiplier (< Step1)", minval=0.5, step=0.1, group=grpRisk)
+step1R      = input.float(2.5, "Trail Step 1 Threshold (R)", minval=0.5, step=0.1, group=grpRisk)
+step1Mult   = input.float(3.0, "Trail Step 1 ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
+step2R      = input.float(4.0, "Trail Step 2 Threshold (R)", minval=0.5, step=0.1, group=grpRisk)
+step2Mult   = input.float(2.0, "Trail Step 2 ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
 ratchetMin  = input.float(0.005, "Min Ratchet Step (%)", minval=0.0, step=0.001, group=grpRisk)
 cooldownBar = input.int(3, "Stop-Out Cooldown (4H Bars)", minval=0, group=grpRisk)
 
@@ -82,8 +86,13 @@ isNewHtfClose = ta.change(htfTime) != 0
 // -----------------------------------------------------------------------------
 var bool inPos       = false
 var float entryPx    = na
+var float initRisk   = na
+var float peakPx     = na
 var float stopPx     = na
 var int cooldownLeft = 0
+
+if inPos and not na(high)
+    peakPx := na(peakPx) ? high : math.max(peakPx, high)
 
 if isNewHtfClose and cooldownLeft > 0
     cooldownLeft := math.max(0, cooldownLeft - 1)
@@ -94,19 +103,25 @@ if inPos and not na(stopPx) and low <= stopPx
     stoppedOut := true
     inPos := false
     entryPx := na
+    initRisk := na
+    peakPx := na
     stopPx := na
     cooldownLeft := cooldownBar
 
-// Check 4H bearish Supertrend exit or 4.5*ATR ratchet on 4H closes
+// Check 4H bearish Supertrend exit or profit-dependent stepped ATR ratchet on 4H closes
 trendExited = false
 if inPos and not stoppedOut and isNewHtfClose
     if bearFlip4
         trendExited := true
         inPos := false
         entryPx := na
+        initRisk := na
+        peakPx := na
         stopPx := na
     else if not na(atr4) and atr4 > 0
-        candStop = c4 - (trailMult * atr4)
+        rGain = (not na(initRisk) and initRisk > 0 and not na(peakPx) and not na(entryPx)) ? (peakPx - entryPx) / initRisk : 0.0
+        effTrailMult = rGain >= step2R ? step2Mult : (rGain >= step1R ? step1Mult : trailMult)
+        candStop = c4 - (effTrailMult * atr4)
         if candStop > stopPx and (candStop - stopPx) >= (stopPx * ratchetMin)
             stopPx := candStop
 
@@ -118,7 +133,9 @@ rawBuySignal     = (not inPos) and (cooldownLeft == 0) and regimeReady and (vali
 if rawBuySignal and barstate.isconfirmed
     inPos := true
     entryPx := close
+    peakPx := close
     stopPx := close - (initAtrMult * atr4)
+    initRisk := entryPx - stopPx
 
 // -----------------------------------------------------------------------------
 // 4. Visual Plots & Labels

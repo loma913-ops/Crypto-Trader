@@ -134,6 +134,9 @@ class KeltnerBreakoutStrategy:
         prepared: KeltnerBreakoutPrepared,
         current_stop_price: Decimal,
         tick_size: Decimal,
+        entry_price: Decimal | None = None,
+        initial_stop_price: Decimal | None = None,
+        peak_price: Decimal | None = None,
     ) -> ExitSignal | RatchetSignal | None:
         if bar_index < 0 or bar_index >= len(candles):
             return None

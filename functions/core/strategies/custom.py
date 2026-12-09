@@ -163,6 +163,9 @@ class CustomStrategy:
         prepared: CustomPrepared,
         current_stop_price: Decimal,
         tick_size: Decimal,
+        entry_price: Decimal | None = None,
+        initial_stop_price: Decimal | None = None,
+        peak_price: Decimal | None = None,
     ) -> ExitSignal | RatchetSignal | None:
         if bar_index < 0 or bar_index >= len(candles):
             return None
@@ -177,6 +180,24 @@ class CustomStrategy:
                 reference_price=st_line,
             )
 
+        trail_mult = self._params.trail_atr_multiplier
+        if (
+            entry_price is not None
+            and initial_stop_price is not None
+            and entry_price > initial_stop_price
+        ):
+            init_risk = entry_price - initial_stop_price
+            ref_peak = (
+                max(peak_price, close)
+                if peak_price is not None
+                else max(entry_price, close)
+            )
+            r_gain = (ref_peak - entry_price) / init_risk
+            if r_gain >= self._params.trail_step2_r:
+                trail_mult = self._params.trail_step2_atr_multiplier
+            elif r_gain >= self._params.trail_step1_r:
+                trail_mult = self._params.trail_step1_atr_multiplier
+
         return evaluate_atr_ratchet(
             symbol=symbol,
             close=close,
@@ -184,7 +205,7 @@ class CustomStrategy:
             current_stop_price=current_stop_price,
             tick_size=tick_size,
             common_cfg=self._common,
-            atr_multiplier_override=self._params.trail_atr_multiplier,
+            atr_multiplier_override=trail_mult,
         )
 
     def is_regime_bullish(

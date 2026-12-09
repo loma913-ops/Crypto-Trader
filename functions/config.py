@@ -176,6 +176,10 @@ class CustomStrategyConfig:
     require_di_bullish: bool
     require_fresh_flip: bool
     trail_atr_multiplier: Decimal
+    trail_step1_r: Decimal
+    trail_step1_atr_multiplier: Decimal
+    trail_step2_r: Decimal
+    trail_step2_atr_multiplier: Decimal
 
 
 @dataclass(frozen=True)
@@ -971,6 +975,18 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         raise ConfigError(
             f"strategy.custom: require rsi_min < rsi_max, got {custom_rsi_min} >= {custom_rsi_max}"
         )
+    trail_step1_r = _req_decimal(st_custom_tbl, "strategy.custom", "trail_step1_r", gt=Decimal("0"))
+    trail_step2_r = _req_decimal(st_custom_tbl, "strategy.custom", "trail_step2_r", gt=Decimal("0"))
+    if trail_step1_r >= trail_step2_r:
+        raise ConfigError(
+            f"strategy.custom: require trail_step1_r < trail_step2_r, got {trail_step1_r} >= {trail_step2_r}"
+        )
+    trail_step1_atr_multiplier = _req_decimal(
+        st_custom_tbl, "strategy.custom", "trail_step1_atr_multiplier", gt=Decimal("0")
+    )
+    trail_step2_atr_multiplier = _req_decimal(
+        st_custom_tbl, "strategy.custom", "trail_step2_atr_multiplier", gt=Decimal("0")
+    )
     custom = CustomStrategyConfig(
         trend_ema_period=_req_int(st_custom_tbl, "strategy.custom", "trend_ema_period", min_val=2),
         st_atr_period=_req_int(st_custom_tbl, "strategy.custom", "st_atr_period", min_val=2),
@@ -987,6 +1003,10 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         trail_atr_multiplier=_req_decimal(
             st_custom_tbl, "strategy.custom", "trail_atr_multiplier", gt=Decimal("0")
         ),
+        trail_step1_r=trail_step1_r,
+        trail_step1_atr_multiplier=trail_step1_atr_multiplier,
+        trail_step2_r=trail_step2_r,
+        trail_step2_atr_multiplier=trail_step2_atr_multiplier,
     )
 
     strategy = StrategyConfig(

@@ -47,6 +47,8 @@ class _SimPosition:
     stop_price: Decimal
     entry_bar: int
     entry_time_ms: int
+    initial_stop_price: Decimal
+    peak_price: Decimal
 
 
 @dataclass(frozen=True)
@@ -494,6 +496,8 @@ def run_simulation(
                 stop_price=floored_stop,
                 entry_bar=pos_step,
                 entry_time_ms=ts,
+                initial_stop_price=floored_stop,
+                peak_price=entry_fill_price,
             )
         pending_entries.clear()
 
@@ -501,6 +505,8 @@ def run_simulation(
         for sym in list(positions.keys()):
             pos = positions[sym]
             candle = candles_by_symbol[sym][index_by_sym[sym][ts]]
+            if candle.high > pos.peak_price:
+                pos.peak_price = candle.high
 
             exit_fill_price: Decimal | None = None
             if candle.open <= pos.stop_price:
@@ -586,6 +592,9 @@ def run_simulation(
                     regime_prepared=regime_prepared_by_sym[sym],
                     current_stop_price=pos.stop_price,
                     tick_size=rules.tick_size,
+                    entry_price=pos.entry_price,
+                    initial_stop_price=pos.initial_stop_price,
+                    peak_price=pos.peak_price,
                 )
             else:
                 action = strategy.evaluate_open(
@@ -595,6 +604,9 @@ def run_simulation(
                     prepared=prepared_by_sym[sym],
                     current_stop_price=pos.stop_price,
                     tick_size=rules.tick_size,
+                    entry_price=pos.entry_price,
+                    initial_stop_price=pos.initial_stop_price,
+                    peak_price=pos.peak_price,
                 )
             if isinstance(action, ExitSignal):
                 pending_exits[sym] = action.reason

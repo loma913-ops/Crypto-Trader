@@ -264,6 +264,9 @@ class _StubStrategy:
         prepared: Any,
         current_stop_price: Decimal,
         tick_size: Decimal,
+        entry_price: Decimal | None = None,
+        initial_stop_price: Decimal | None = None,
+        peak_price: Decimal | None = None,
     ) -> ExitSignal | None:
         if symbol == self._exit_sym:
             return ExitSignal(symbol, candles[bar_index].close, "TREND_EXIT", candles[bar_index].close)

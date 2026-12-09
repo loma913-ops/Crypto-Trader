@@ -338,8 +338,8 @@ class TelegramWebhookHandler:
         runtime = snap.runtime
         portfolio = snap.portfolio
         dd_pct = (
-            ((portfolio.hwm_usdt - portfolio.equity_usdt) / portfolio.hwm_usdt) * Decimal("100")
-            if portfolio.hwm_usdt > Decimal("0") and portfolio.equity_usdt < portfolio.hwm_usdt
+            ((portfolio.hwm_usdc - portfolio.equity_usdc) / portfolio.hwm_usdc) * Decimal("100")
+            if portfolio.hwm_usdc > Decimal("0") and portfolio.equity_usdc < portfolio.hwm_usdc
             else Decimal("0")
         )
         lines = [
@@ -348,14 +348,14 @@ class TelegramWebhookHandler:
         ]
         if runtime.halt_reason:
             lines.append(f"Halt Reason: {runtime.halt_reason}")
-        if runtime.max_capital_override_usdt is not None:
+        if runtime.max_capital_override_usdc is not None:
             lines.append(
-                f"Canary Cap: {runtime.max_capital_override_usdt:.2f} {self._config.exchange.quote_currency}"
+                f"Canary Cap: {runtime.max_capital_override_usdc:.2f} {self._config.exchange.quote_currency}"
             )
         lines.extend(
             [
-                f"Equity: {portfolio.equity_usdt:.2f} | Free: {portfolio.free_usdt:.2f} {self._config.exchange.quote_currency}",
-                f"HWM: {portfolio.hwm_usdt:.2f} | Drawdown: {dd_pct:.2f}% | Daily Base: {portfolio.daily_baseline_usdt:.2f}",
+                f"Equity: {portfolio.equity_usdc:.2f} | Free: {portfolio.free_usdc:.2f} {self._config.exchange.quote_currency}",
+                f"HWM: {portfolio.hwm_usdc:.2f} | Drawdown: {dd_pct:.2f}% | Daily Base: {portfolio.daily_baseline_usdc:.2f}",
                 "Positions:",
             ]
         )
@@ -399,7 +399,7 @@ class TelegramWebhookHandler:
             )
             lines = [
                 f"Sync Complete ({snap.runtime.mode}) @ {now.strftime('%Y-%m-%d %H:%M UTC')}",
-                f"Equity: {recon.equity_usdt:.2f} | Free: {recon.free_usdt:.2f} {self._config.exchange.quote_currency}",
+                f"Equity: {recon.equity_usdc:.2f} | Free: {recon.free_usdc:.2f} {self._config.exchange.quote_currency}",
                 f"Cashflows Synced: {recon.synced_cashflows} | Stops Triggered: {len(recon.triggered_stops)}",
             ]
             if recon.mismatch_symbols:
@@ -472,8 +472,8 @@ class TelegramWebhookHandler:
                     )
                 self._store.update_portfolio_state(
                     recon.portfolio.revision,
-                    hwm_usdt=recon.equity_usdt,
-                    daily_baseline_usdt=recon.equity_usdt,
+                    hwm_usdc=recon.equity_usdc,
+                    daily_baseline_usdc=recon.equity_usdc,
                     daily_baseline_at=midnight_utc(lock_now),
                     consecutive_errors=0,
                     clear_pending_confirm=True,
@@ -490,12 +490,12 @@ class TelegramWebhookHandler:
                         cycle_id=f"ovr_{lock_now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}",
                         strategy_name=self._config.strategy.active_strategy,
                         candle_close_at=lock_now,
-                        equity_usdt=recon.equity_usdt,
+                        equity_usdc=recon.equity_usdc,
                         signals=[],
                         actions=[
                             {
                                 "action": "OPERATOR_RESUME_REANCHOR",
-                                "reanchored_equity_usdt": str(recon.equity_usdt),
+                                "reanchored_equity_usdc": str(recon.equity_usdc),
                             }
                         ],
                         errors=[],
@@ -504,7 +504,7 @@ class TelegramWebhookHandler:
                 )
                 return (
                     f"Resumed ({recon.runtime.mode}). HWM and daily baseline re-anchored to "
-                    f"{recon.equity_usdt:.2f} {self._config.exchange.quote_currency}."
+                    f"{recon.equity_usdc:.2f} {self._config.exchange.quote_currency}."
                 )
             finally:
                 self._store.release_lock(holder_id, lock.revision)
@@ -548,8 +548,8 @@ class TelegramWebhookHandler:
                 halt_reason="",
             )
             return (
-                f"Resumed ({recon.runtime.mode}). HWM ({recon.hwm_usdt:.2f}) and "
-                f"daily baseline ({recon.daily_baseline_usdt:.2f}) kept intact."
+                f"Resumed ({recon.runtime.mode}). HWM ({recon.hwm_usdc:.2f}) and "
+                f"daily baseline ({recon.daily_baseline_usdc:.2f}) kept intact."
             )
         finally:
             self._store.release_lock(holder_id, lock.revision)

@@ -15,7 +15,7 @@ from core.reconciler import ReconciliationResult, reconcile_state
 from core.risk import (
     adjust_free_quote_for_entry_fee,
     calculate_position_size,
-    compute_open_position_risk_usdt,
+    compute_open_position_risk_usdc,
     evaluate_circuit_breakers,
     floor_to_scale,
 )
@@ -60,7 +60,7 @@ class CycleExecutionResult:
 
     cycle_id: str
     strategy_name: str
-    equity_usdt: Decimal
+    equity_usdc: Decimal
     signals: tuple[dict[str, Any], ...]
     actions: tuple[dict[str, Any], ...]
     errors: tuple[str, ...]
@@ -83,17 +83,17 @@ def _format_cycle_notification(
     *,
     mode: str,
     strategy_name: str,
-    equity_usdt: Decimal,
-    free_usdt: Decimal,
-    hwm_usdt: Decimal,
+    equity_usdc: Decimal,
+    free_usdc: Decimal,
+    hwm_usdc: Decimal,
     open_positions_count: int,
     alerts: list[str],
     errors: list[str],
     is_heartbeat: bool,
 ) -> str:
     dd_pct = (
-        ((hwm_usdt - equity_usdt) / hwm_usdt) * Decimal("100")
-        if hwm_usdt > Decimal("0") and equity_usdt < hwm_usdt
+        ((hwm_usdc - equity_usdc) / hwm_usdc) * Decimal("100")
+        if hwm_usdc > Decimal("0") and equity_usdc < hwm_usdc
         else Decimal("0")
     )
     header = (
@@ -103,7 +103,7 @@ def _format_cycle_notification(
     )
     lines = [
         header,
-        f"Equity: {equity_usdt:.2f} | Free: {free_usdt:.2f} | DD: {dd_pct:.2f}% | Open: {open_positions_count}",
+        f"Equity: {equity_usdc:.2f} | Free: {free_usdc:.2f} | DD: {dd_pct:.2f}% | Open: {open_positions_count}",
     ]
     for msg in alerts:
         lines.append(f"- {msg}")
@@ -144,7 +144,7 @@ def run_trading_cycle(
 
     try:
         snapshot = store.load_cycle_snapshot(watchlist)
-        equity_for_record = snapshot.portfolio.equity_usdt
+        equity_for_record = snapshot.portfolio.equity_usdc
 
         try:
             market_rules = adapter.get_market_rules(watchlist)
@@ -220,8 +220,8 @@ def run_trading_cycle(
             portfolio = recon.portfolio
             positions = dict(recon.positions)
             alerts.extend(recon.alerts)
-            equity_for_record = recon.equity_usdt
-            free_usdt = recon.free_usdt
+            equity_for_record = recon.equity_usdc
+            free_usdc = recon.free_usdc
 
             # Prepare causal indicators for healthy symbols.
             prepared_by_sym = {
@@ -332,8 +332,8 @@ def run_trading_cycle(
                         )
                         net_proceeds = total_proceeds - total_fee
                         sold_ratio = (total_sold / pos.qty) if pos.qty > Decimal("0") else Decimal("1")
-                        sold_entry_fee = pos.entry_fee_usdt * sold_ratio
-                        rem_entry_fee = max(Decimal("0"), pos.entry_fee_usdt - sold_entry_fee)
+                        sold_entry_fee = pos.entry_fee_usdc * sold_ratio
+                        rem_entry_fee = max(Decimal("0"), pos.entry_fee_usdc - sold_entry_fee)
                         partial_cost_basis = (total_sold * pos.entry_price) + sold_entry_fee
                         partial_pnl = net_proceeds - partial_cost_basis
 
@@ -344,7 +344,7 @@ def run_trading_cycle(
                             strategy_name=pos.strategy_name,
                             qty=rem_qty,
                             entry_price=pos.entry_price,
-                            entry_fee_usdt=rem_entry_fee,
+                            entry_fee_usdc=rem_entry_fee,
                             entry_at=pos.entry_at,
                             smart_order_id="",
                             stop_price=pos.stop_price,
@@ -357,13 +357,13 @@ def run_trading_cycle(
                                 exit_reason=f"{decision.reason}_PARTIAL_UNFILLED",
                                 qty=total_sold,
                                 price=avg_exit_price,
-                                fee_usdt=total_fee,
-                                realized_pnl_usdt=partial_pnl,
+                                fee_usdc=total_fee,
+                                realized_pnl_usdc=partial_pnl,
                                 smart_order_id=pos.smart_order_id,
                                 client_order_id=ioc_cid,
                             ),
                         )
-                        free_usdt += net_proceeds
+                        free_usdc += net_proceeds
                         err_msg = (
                             f"{sym}: trend exit partially unfilled (sold {total_sold}/{sell_qty}, "
                             f"remaining {rem_qty})"
@@ -393,7 +393,7 @@ def run_trading_cycle(
                         total_proceeds / total_sold if total_sold > Decimal("0") else book.best_bid
                     )
                     net_proceeds = total_proceeds - total_fee
-                    cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+                    cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdc
                     realized_pnl = net_proceeds - cost_basis
 
                     positions[sym] = store.upsert_position_and_event(
@@ -403,7 +403,7 @@ def run_trading_cycle(
                         strategy_name="",
                         qty=Decimal("0"),
                         entry_price=Decimal("0"),
-                        entry_fee_usdt=Decimal("0"),
+                        entry_fee_usdc=Decimal("0"),
                         entry_at=None,
                         smart_order_id="",
                         stop_price=Decimal("0"),
@@ -416,13 +416,13 @@ def run_trading_cycle(
                             exit_reason=decision.reason,
                             qty=total_sold,
                             price=avg_exit_price,
-                            fee_usdt=total_fee,
-                            realized_pnl_usdt=realized_pnl,
+                            fee_usdc=total_fee,
+                            realized_pnl_usdc=realized_pnl,
                             smart_order_id=pos.smart_order_id,
                             client_order_id=ioc_cid,
                         ),
                     )
-                    free_usdt += net_proceeds
+                    free_usdc += net_proceeds
                     exited_this_cycle.add(sym)
                     actions_log.append(
                         {"action": "EXIT_TREND", "symbol": sym, "pnl": f"{realized_pnl:.2f}"}
@@ -445,7 +445,7 @@ def run_trading_cycle(
                             strategy_name=pos.strategy_name,
                             qty=pos.qty,
                             entry_price=pos.entry_price,
-                            entry_fee_usdt=pos.entry_fee_usdt,
+                            entry_fee_usdc=pos.entry_fee_usdc,
                             entry_at=pos.entry_at,
                             smart_order_id=new_stop.smart_order_id,
                             stop_price=floored_stop,
@@ -458,8 +458,8 @@ def run_trading_cycle(
                                 exit_reason="",
                                 qty=pos.qty,
                                 price=floored_stop,
-                                fee_usdt=Decimal("0"),
-                                realized_pnl_usdt=Decimal("0"),
+                                fee_usdc=Decimal("0"),
+                                realized_pnl_usdc=Decimal("0"),
                                 smart_order_id=new_stop.smart_order_id,
                                 client_order_id=rat_cid,
                             ),
@@ -554,9 +554,9 @@ def run_trading_cycle(
 
                 ranked = rank_entry_candidates(candidates, watchlist)
                 effective_equity = (
-                    min(recon.equity_usdt, runtime.max_capital_override_usdt)
-                    if runtime.max_capital_override_usdt is not None
-                    else recon.equity_usdt
+                    min(recon.equity_usdc, runtime.max_capital_override_usdc)
+                    if runtime.max_capital_override_usdc is not None
+                    else recon.equity_usdc
                 )
                 fee_rate = (
                     config.paper.taker_fee_pct
@@ -577,9 +577,9 @@ def run_trading_cycle(
                         continue
 
                     open_count = sum(1 for p in positions.values() if p.status == "OPEN")
-                    current_open_risk_usdt = sum(
+                    current_open_risk_usdc = sum(
                         (
-                            compute_open_position_risk_usdt(
+                            compute_open_position_risk_usdc(
                                 qty=p.qty,
                                 mark_price=mark_prices_by_sym.get(open_sym, p.entry_price),
                                 stop_price=p.stop_price,
@@ -591,36 +591,36 @@ def run_trading_cycle(
                     )
 
                     effective_free_for_sizing = adjust_free_quote_for_entry_fee(
-                        free_quote_usdt=free_usdt,
-                        effective_equity_usdt=effective_equity,
+                        free_quote_usdc=free_usdc,
+                        effective_equity_usdc=effective_equity,
                         fee_rate=fee_rate,
                         risk_cfg=config.risk,
                     )
                     sizing = calculate_position_size(
-                        effective_equity_usdt=effective_equity,
-                        free_quote_usdt=effective_free_for_sizing,
+                        effective_equity_usdc=effective_equity,
+                        free_quote_usdc=effective_free_for_sizing,
                         entry_price=book.best_ask,
                         stop_price=floored_stop,
                         market_rules=rules,
                         risk_cfg=config.risk,
                         open_position_count=open_count,
-                        current_open_risk_usdt=current_open_risk_usdt,
+                        current_open_risk_usdc=current_open_risk_usdc,
                     )
                     if not sizing.approved:
                         actions_log.append({"action": sizing.reason, "symbol": sym})
                         continue
 
                     deployed_pct = (
-                        ((recon.equity_usdt - free_usdt) / recon.equity_usdt) * Decimal("100")
-                        if recon.equity_usdt > Decimal("0")
+                        ((recon.equity_usdc - free_usdc) / recon.equity_usdc) * Decimal("100")
+                        if recon.equity_usdc > Decimal("0")
                         else Decimal("0")
                     )
 
                     news_res = news_fetcher.fetch_for_asset(rules.base_asset)
                     veto = veto_gate.evaluate(
                         candidate=cand,
-                        notional_usdt=sizing.notional_usdt,
-                        risk_usdt=sizing.risk_usdt,
+                        notional_usdc=sizing.notional_usdc,
+                        risk_usdc=sizing.risk_usdc,
                         portfolio_deployed_pct=deployed_pct,
                         open_position_count=open_count,
                         market_rules=rules,
@@ -677,11 +677,11 @@ def run_trading_cycle(
 
                     if fill.fee_currency.upper() == rules.base_asset.upper():
                         net_base = max(Decimal("0"), fill.filled_qty - fill.fee)
-                        entry_fee_usdt = fill.fee * fill.avg_price
+                        entry_fee_usdc = fill.fee * fill.avg_price
                         quote_spent = fill.filled_qty * fill.avg_price
                     else:
                         net_base = fill.filled_qty
-                        entry_fee_usdt = fill.fee
+                        entry_fee_usdc = fill.fee
                         quote_spent = (fill.filled_qty * fill.avg_price) + fill.fee
 
                     floored_qty = floor_to_scale(net_base, rules.quantity_scale)
@@ -716,10 +716,10 @@ def run_trading_cycle(
                                 emergency_fill = adapter.place_market_order(
                                     sym, "SELL", floored_qty, emergency_client_order_id
                                 )
-                                emergency_fee_usdt = _fee_in_quote(emergency_fill, quote)
+                                emergency_fee_usdc = _fee_in_quote(emergency_fill, quote)
                                 emergency_pnl = (
-                                    (emergency_fill.filled_qty * emergency_fill.avg_price) - emergency_fee_usdt
-                                ) - ((fill.filled_qty * fill.avg_price) + entry_fee_usdt)
+                                    (emergency_fill.filled_qty * emergency_fill.avg_price) - emergency_fee_usdc
+                                ) - ((fill.filled_qty * fill.avg_price) + entry_fee_usdc)
                                 store.append_position_event(
                                     sym,
                                     PositionEventDoc(
@@ -729,8 +729,8 @@ def run_trading_cycle(
                                         exit_reason=f"SMART_ORDER_FAILED:{stop_err[:120]}",
                                         qty=emergency_fill.filled_qty,
                                         price=emergency_fill.avg_price,
-                                        fee_usdt=emergency_fee_usdt,
-                                        realized_pnl_usdt=emergency_pnl,
+                                        fee_usdc=emergency_fee_usdc,
+                                        realized_pnl_usdc=emergency_pnl,
                                         smart_order_id="",
                                         client_order_id=emergency_client_order_id,
                                     ),
@@ -755,7 +755,7 @@ def run_trading_cycle(
                             strategy_name=strategy.name,
                             qty=floored_qty,
                             entry_price=fill.avg_price,
-                            entry_fee_usdt=entry_fee_usdt,
+                            entry_fee_usdc=entry_fee_usdc,
                             entry_at=now,
                             smart_order_id=stop_order.smart_order_id,
                             stop_price=floored_stop,
@@ -768,13 +768,13 @@ def run_trading_cycle(
                                 exit_reason="",
                                 qty=floored_qty,
                                 price=fill.avg_price,
-                                fee_usdt=entry_fee_usdt,
-                                realized_pnl_usdt=Decimal("0"),
+                                fee_usdc=entry_fee_usdc,
+                                realized_pnl_usdc=Decimal("0"),
                                 smart_order_id=stop_order.smart_order_id,
                                 client_order_id=entry_cid,
                             ),
                         )
-                        free_usdt = max(Decimal("0"), free_usdt - quote_spent)
+                        free_usdc = max(Decimal("0"), free_usdc - quote_spent)
                         mark_prices_by_sym[sym] = fill.avg_price
                         actions_log.append(
                             {
@@ -798,13 +798,13 @@ def run_trading_cycle(
                                 exit_reason="PARTIAL_FILL_DUST",
                                 qty=floored_qty,
                                 price=fill.avg_price,
-                                fee_usdt=entry_fee_usdt,
-                                realized_pnl_usdt=Decimal("0"),
+                                fee_usdc=entry_fee_usdc,
+                                realized_pnl_usdc=Decimal("0"),
                                 smart_order_id="",
                                 client_order_id=entry_cid,
                             ),
                         )
-                        free_usdt = max(Decimal("0"), free_usdt - quote_spent)
+                        free_usdc = max(Decimal("0"), free_usdc - quote_spent)
                         mark_prices_by_sym[sym] = fill.avg_price
                         actions_log.append(
                             {"action": "PARTIAL_FILL_DUST", "symbol": sym, "qty": str(floored_qty)}
@@ -814,16 +814,16 @@ def run_trading_cycle(
                         )
 
             if not errors_log:
-                if free_usdt != recon.free_usdt or portfolio.consecutive_errors != 0:
+                if free_usdc != recon.free_usdc or portfolio.consecutive_errors != 0:
                     portfolio = store.update_portfolio_state(
                         portfolio.revision,
-                        free_usdt=free_usdt,
+                        free_usdc=free_usdc,
                         consecutive_errors=0,
                     )
-            elif free_usdt != recon.free_usdt:
+            elif free_usdc != recon.free_usdc:
                 portfolio = store.update_portfolio_state(
                     portfolio.revision,
-                    free_usdt=free_usdt,
+                    free_usdc=free_usdc,
                 )
 
             open_count = sum(1 for p in positions.values() if p.status == "OPEN")
@@ -834,9 +834,9 @@ def run_trading_cycle(
             notification_text = _format_cycle_notification(
                 mode=runtime.mode,
                 strategy_name=strategy.name,
-                equity_usdt=recon.equity_usdt,
-                free_usdt=free_usdt,
-                hwm_usdt=recon.hwm_usdt,
+                equity_usdc=recon.equity_usdc,
+                free_usdc=free_usdc,
+                hwm_usdc=recon.hwm_usdc,
                 open_positions_count=open_count,
                 alerts=alerts,
                 errors=errors_log,
@@ -849,9 +849,9 @@ def run_trading_cycle(
             next_errs = latest_snap.portfolio.consecutive_errors + 1
             store.update_portfolio_state(latest_snap.portfolio.revision, consecutive_errors=next_errs)
             cb = evaluate_circuit_breakers(
-                equity_usdt=latest_snap.portfolio.equity_usdt,
-                daily_baseline_usdt=latest_snap.portfolio.daily_baseline_usdt,
-                hwm_usdt=latest_snap.portfolio.hwm_usdt,
+                equity_usdc=latest_snap.portfolio.equity_usdc,
+                daily_baseline_usdc=latest_snap.portfolio.daily_baseline_usdc,
+                hwm_usdc=latest_snap.portfolio.hwm_usdc,
                 consecutive_errors=next_errs,
                 risk_cfg=config.risk,
             )
@@ -869,9 +869,9 @@ def run_trading_cycle(
             notification_text = _format_cycle_notification(
                 mode=latest_snap.runtime.mode,
                 strategy_name=strategy.name,
-                equity_usdt=latest_snap.portfolio.equity_usdt,
-                free_usdt=latest_snap.portfolio.free_usdt,
-                hwm_usdt=latest_snap.portfolio.hwm_usdt,
+                equity_usdc=latest_snap.portfolio.equity_usdc,
+                free_usdc=latest_snap.portfolio.free_usdc,
+                hwm_usdc=latest_snap.portfolio.hwm_usdc,
                 open_positions_count=open_count,
                 alerts=alerts,
                 errors=errors_log,
@@ -884,7 +884,7 @@ def run_trading_cycle(
                 cycle_id=cycle_id,
                 strategy_name=strategy.name,
                 candle_close_at=ref_candle_close_dt,
-                equity_usdt=equity_for_record,
+                equity_usdc=equity_for_record,
                 signals=signals_log,
                 actions=actions_log,
                 errors=errors_log,
@@ -898,7 +898,7 @@ def run_trading_cycle(
         return CycleExecutionResult(
             cycle_id=cycle_id,
             strategy_name=strategy.name,
-            equity_usdt=equity_for_record,
+            equity_usdc=equity_for_record,
             signals=tuple(signals_log),
             actions=tuple(actions_log),
             errors=tuple(errors_log),
@@ -942,9 +942,9 @@ def execute_flatten(
             if avail_qty > Decimal("0") and (avail_qty * book.best_bid) >= rules.min_amount:
                 cid = _client_order_id("flt", sym)
                 fill = adapter.place_market_order(sym, "SELL", avail_qty, cid)
-                fee_usdt = _fee_in_quote(fill, quote)
-                net_proceeds = (fill.filled_qty * fill.avg_price) - fee_usdt
-                cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+                fee_usdc = _fee_in_quote(fill, quote)
+                net_proceeds = (fill.filled_qty * fill.avg_price) - fee_usdc
+                cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdc
                 pnl = net_proceeds - cost_basis if pos.status == "OPEN" else Decimal("0")
                 ev = PositionEventDoc(
                     event_id=f"flt_{uuid.uuid4().hex[:12]}",
@@ -953,8 +953,8 @@ def execute_flatten(
                     exit_reason="OPERATOR_FLATTEN",
                     qty=fill.filled_qty,
                     price=fill.avg_price,
-                    fee_usdt=fee_usdt,
-                    realized_pnl_usdt=pnl,
+                    fee_usdc=fee_usdc,
+                    realized_pnl_usdc=pnl,
                     smart_order_id=pos.smart_order_id,
                     client_order_id=cid,
                 )
@@ -966,7 +966,7 @@ def execute_flatten(
                         strategy_name="",
                         qty=Decimal("0"),
                         entry_price=Decimal("0"),
-                        entry_fee_usdt=Decimal("0"),
+                        entry_fee_usdc=Decimal("0"),
                         entry_at=None,
                         smart_order_id="",
                         stop_price=Decimal("0"),
@@ -985,7 +985,7 @@ def execute_flatten(
                     strategy_name="",
                     qty=Decimal("0"),
                     entry_price=Decimal("0"),
-                    entry_fee_usdt=Decimal("0"),
+                    entry_fee_usdc=Decimal("0"),
                     entry_at=None,
                     smart_order_id="",
                     stop_price=Decimal("0"),
@@ -998,8 +998,8 @@ def execute_flatten(
                         exit_reason="OPERATOR_FLATTEN_ZERO_BAL",
                         qty=Decimal("0"),
                         price=Decimal("0"),
-                        fee_usdt=Decimal("0"),
-                        realized_pnl_usdt=Decimal("0"),
+                        fee_usdc=Decimal("0"),
+                        realized_pnl_usdc=Decimal("0"),
                         smart_order_id=pos.smart_order_id,
                         client_order_id="",
                     ),

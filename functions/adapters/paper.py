@@ -35,7 +35,7 @@ def _to_stop_order(rec: PaperStopOrderRecord) -> StopOrder:
         stop_price=rec.stop_price,
         state=rec.state,
         fill_price=rec.fill_price,
-        fee_usdt=rec.fee_usdt,
+        fee_usdc=rec.fee_usdc,
     )
 
 
@@ -154,8 +154,8 @@ class PaperAdapter(ExchangeAdapter):
                 avail_base = balances.get(base_asset, Decimal("0"))
                 sell_qty = min(avail_base, rec.quantity)
                 gross_proceeds = sell_qty * hit_fill_price
-                fee_usdt = gross_proceeds * fee_rate
-                net_proceeds = gross_proceeds - fee_usdt
+                fee_usdc = gross_proceeds * fee_rate
+                net_proceeds = gross_proceeds - fee_usdc
 
                 balances[base_asset] = max(Decimal("0"), avail_base - sell_qty)
                 balances[quote_asset] = balances.get(quote_asset, Decimal("0")) + net_proceeds
@@ -170,7 +170,7 @@ class PaperAdapter(ExchangeAdapter):
                     state="TRIGGERED",
                     created_at=rec.created_at,
                     fill_price=hit_fill_price,
-                    fee_usdt=fee_usdt,
+                    fee_usdc=fee_usdc,
                 )
                 stops[oid] = updated_rec
                 triggered.append(_to_stop_order(updated_rec))

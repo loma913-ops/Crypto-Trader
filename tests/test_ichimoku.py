@@ -37,7 +37,7 @@ def _common_cfg() -> StrategyCommonConfig:
         stop_ratchet_min_ticks=2,
         reentry_cooldown_bars=2,
         leader_regime_enabled=False,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
     )
 
 
@@ -93,7 +93,7 @@ def test_ichimoku_entry_ratchet_and_exit_modes() -> None:
     prepared = strat.prepare(candles)
 
     cand = strat.evaluate_entry(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=candles,
         bar_index=12,
         prepared=prepared,
@@ -106,7 +106,7 @@ def test_ichimoku_entry_ratchet_and_exit_modes() -> None:
     assert "kumo_top" in cand.metadata
 
     ratchet = strat.evaluate_open(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=candles,
         bar_index=13,
         prepared=prepared,
@@ -130,7 +130,7 @@ def test_ichimoku_entry_ratchet_and_exit_modes() -> None:
     ]
     drop_prep = strat.prepare(drop_candles)
     exit_sig = strat.evaluate_open(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=drop_candles,
         bar_index=15,
         prepared=drop_prep,
@@ -147,8 +147,8 @@ def test_score_evaluations_ranks_higher_performer_first() -> None:
         label="strong",
         summary=BacktestSummary(
             strategy_name="strong",
-            initial_capital_usdt=Decimal("400"),
-            final_equity_usdt=Decimal("480"),
+            initial_capital_usdc=Decimal("400"),
+            final_equity_usdc=Decimal("480"),
             total_return_pct=Decimal("20"),
             cagr_pct=Decimal("9"),
             max_drawdown_pct=Decimal("15"),
@@ -156,17 +156,17 @@ def test_score_evaluations_ranks_higher_performer_first() -> None:
             trade_count=100,
             win_rate_pct=Decimal("40"),
             profit_factor=Decimal("1.40"),
-            expectancy_usdt=Decimal("0.80"),
-            closed_pnl_usdt=Decimal("80"),
-            top3_trades_pnl_usdt=Decimal("30"),
-            pnl_excl_top3_usdt=Decimal("50"),
+            expectancy_usdc=Decimal("0.80"),
+            closed_pnl_usdc=Decimal("80"),
+            top3_trades_pnl_usdc=Decimal("30"),
+            pnl_excl_top3_usdc=Decimal("50"),
             daily_halt_breaches=0,
             drawdown_halt_breaches=0,
             open_positions_at_end=0,
             candle_gaps_detected=0,
-            skipped_min_notional={"BTC_USDT": 0},
+            skipped_min_notional={"BTC_USDC": 0},
             skipped_insufficient_reserve=0,
-            trades_by_symbol={"BTC_USDT": 100},
+            trades_by_symbol={"BTC_USDC": 100},
             bars_evaluated=4000,
         ),
         oos_folds=(),
@@ -179,8 +179,8 @@ def test_score_evaluations_ranks_higher_performer_first() -> None:
         label="weak",
         summary=BacktestSummary(
             strategy_name="weak",
-            initial_capital_usdt=Decimal("400"),
-            final_equity_usdt=Decimal("380"),
+            initial_capital_usdc=Decimal("400"),
+            final_equity_usdc=Decimal("380"),
             total_return_pct=Decimal("-5"),
             cagr_pct=Decimal("-2"),
             max_drawdown_pct=Decimal("25"),
@@ -188,17 +188,17 @@ def test_score_evaluations_ranks_higher_performer_first() -> None:
             trade_count=100,
             win_rate_pct=Decimal("28"),
             profit_factor=Decimal("0.85"),
-            expectancy_usdt=Decimal("-0.20"),
-            closed_pnl_usdt=Decimal("-20"),
-            top3_trades_pnl_usdt=Decimal("10"),
-            pnl_excl_top3_usdt=Decimal("-30"),
+            expectancy_usdc=Decimal("-0.20"),
+            closed_pnl_usdc=Decimal("-20"),
+            top3_trades_pnl_usdc=Decimal("10"),
+            pnl_excl_top3_usdc=Decimal("-30"),
             daily_halt_breaches=1,
             drawdown_halt_breaches=1,
             open_positions_at_end=0,
             candle_gaps_detected=0,
-            skipped_min_notional={"BTC_USDT": 0},
+            skipped_min_notional={"BTC_USDC": 0},
             skipped_insufficient_reserve=0,
-            trades_by_symbol={"BTC_USDT": 100},
+            trades_by_symbol={"BTC_USDC": 100},
             bars_evaluated=4000,
         ),
         oos_folds=(),

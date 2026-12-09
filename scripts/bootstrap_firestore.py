@@ -40,7 +40,7 @@ def main() -> None:
     outcomes = store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency=cfg.exchange.quote_currency,
-        initial_capital_usdt=cfg.paper.initial_capital_usdt,
+        initial_capital_usdc=cfg.paper.initial_capital_usdc,
         force=args.force,
     )
     print(f"Firestore bootstrap complete for project={args.project!r}:")

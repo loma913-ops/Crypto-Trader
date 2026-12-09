@@ -46,7 +46,7 @@ def _common_cfg() -> StrategyCommonConfig:
         stop_ratchet_min_ticks=2,
         reentry_cooldown_bars=2,
         leader_regime_enabled=False,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
     )
 
 
@@ -102,7 +102,7 @@ def test_keltner_breakout_entry_and_exit() -> None:
     prep = strat.prepare(candles)
 
     cand = strat.evaluate_entry(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=candles,
         bar_index=5,
         prepared=prep,
@@ -114,7 +114,7 @@ def test_keltner_breakout_entry_and_exit() -> None:
     assert cand.breakout_score > Decimal("0")
 
     exit_sig = strat.evaluate_open(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=candles,
         bar_index=6,
         prepared=prep,
@@ -153,7 +153,7 @@ def test_supertrend_rsi_fresh_flip_and_bearish_exit() -> None:
     prep = strat.prepare(candles)
 
     cand = strat.evaluate_entry(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=4,
         prepared=prep,
@@ -164,7 +164,7 @@ def test_supertrend_rsi_fresh_flip_and_bearish_exit() -> None:
     assert cand.strategy_name == "supertrend_rsi"
 
     blocked = strat.evaluate_entry(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=5,
         prepared=prep,
@@ -174,7 +174,7 @@ def test_supertrend_rsi_fresh_flip_and_bearish_exit() -> None:
     assert blocked is None
 
     exit_sig = strat.evaluate_open(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=6,
         prepared=prep,
@@ -211,7 +211,7 @@ def test_dual_ema_adx_entry_and_bearish_cross_exit() -> None:
 
     entries = [
         strat.evaluate_entry(
-            symbol="ETH_USDT",
+            symbol="ETH_USDC",
             candles=candles,
             bar_index=i,
             prepared=prep,
@@ -225,7 +225,7 @@ def test_dual_ema_adx_entry_and_bearish_cross_exit() -> None:
     assert valid[0].strategy_name == "dual_ema_adx"
 
     exit_sig = strat.evaluate_open(
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         candles=candles,
         bar_index=7,
         prepared=prep,
@@ -272,7 +272,7 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
     prep = strat.prepare(candles)
 
     cand = strat.evaluate_entry(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=4,
         prepared=prep,
@@ -285,7 +285,7 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
     # Second bullish bar blocked by require_fresh_flip=True
     assert (
         strat.evaluate_entry(
-            symbol="SOL_USDT",
+            symbol="SOL_USDC",
             candles=candles,
             bar_index=5,
             prepared=prep,
@@ -301,7 +301,7 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
 
     # Wide trailing ratchet (4.5 * ATR) ratchets up from low stop
     ratchet = strat.evaluate_open(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=5,
         prepared=prep,
@@ -315,7 +315,7 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
 
     # Stepped profit-lock tightens trail multiplier at >= 2.5R (3.0 ATR) and >= 4.0R (2.0 ATR)
     ratchet_step1 = strat.evaluate_open(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=5,
         prepared=prep,
@@ -329,7 +329,7 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
     assert ratchet_step1.new_stop_price == Decimal("128") - (Decimal("3.0") * atr_5)
 
     ratchet_step2 = strat.evaluate_open(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=5,
         prepared=prep,
@@ -344,7 +344,7 @@ def test_custom_strategy_regime_entry_wide_ratchet_and_exit() -> None:
 
     # Bearish Supertrend flip triggers trend exit
     exit_sig = strat.evaluate_open(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         candles=candles,
         bar_index=6,
         prepared=prep,
@@ -397,7 +397,7 @@ def test_supertrend_atr_reuse_parity_and_bounds_safety() -> None:
     # Out-of-bounds bar_index returns None safely instead of raising IndexError.
     assert (
         strat_same.evaluate_entry(
-            symbol="BTC_USDT",
+            symbol="BTC_USDC",
             candles=candles,
             bar_index=999,
             prepared=prep_same,
@@ -408,7 +408,7 @@ def test_supertrend_atr_reuse_parity_and_bounds_safety() -> None:
     )
     assert (
         strat_same.evaluate_open(
-            symbol="BTC_USDT",
+            symbol="BTC_USDC",
             candles=candles,
             bar_index=-1,
             prepared=prep_same,
@@ -471,7 +471,7 @@ def test_parabolic_sar_causal_clamping_entry_ratchet_and_exit() -> None:
     )
     prep = strat.prepare(downtrend_then_flip)
     cand = strat.evaluate_entry(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=downtrend_then_flip,
         bar_index=5,
         prepared=prep,
@@ -486,7 +486,7 @@ def test_parabolic_sar_causal_clamping_entry_ratchet_and_exit() -> None:
     sar_6 = prep.sar_values[6]
     assert sar_6 is not None
     tiny_blocked = strat.evaluate_open(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=downtrend_then_flip,
         bar_index=6,
         prepared=prep,
@@ -496,7 +496,7 @@ def test_parabolic_sar_causal_clamping_entry_ratchet_and_exit() -> None:
     assert tiny_blocked is None
 
     ratchet = strat.evaluate_open(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=downtrend_then_flip,
         bar_index=6,
         prepared=prep,
@@ -507,7 +507,7 @@ def test_parabolic_sar_causal_clamping_entry_ratchet_and_exit() -> None:
     assert ratchet.new_stop_price > Decimal("100")
 
     exit_sig = strat.evaluate_open(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=downtrend_then_flip,
         bar_index=7,
         prepared=prep,

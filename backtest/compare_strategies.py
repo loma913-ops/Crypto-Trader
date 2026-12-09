@@ -112,7 +112,7 @@ def evaluate_strategy_fairly(
         strategy=strategy,
         candles_by_symbol=candles_by_symbol,
         market_rules=market_rules,
-        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        initial_capital_usdc=cfg.backtest.initial_capital_usdc,
         start_bar_offset=aligned_start_bar,
         regime_candles_by_symbol=regime_candles_by_symbol,
         sim_context=sim_context,
@@ -129,7 +129,7 @@ def evaluate_strategy_fairly(
                 strategy=strategy,
                 candles_by_symbol=candles_by_symbol,
                 market_rules=market_rules,
-                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                initial_capital_usdc=cfg.backtest.initial_capital_usdc,
                 start_bar_offset=cursor,
                 end_bar_offset=fold_end,
                 regime_candles_by_symbol=regime_candles_by_symbol,
@@ -286,7 +286,7 @@ def run_strategy_comparison(
         f"- **Aligned Evaluation Window:** {start_dt} to {end_dt} ({total_bars - aligned_start_bar} bars, common warmup={aligned_start_bar}, candle gaps={gaps_detected})",
         f"- **Watchlist:** {', '.join(cfg.exchange.watchlist)}",
         f"- **Equal-Weight Buy & Hold Benchmark:** Return `{bh.basket_return_pct:+.2f}%`, MaxDD `{bh.basket_max_drawdown_pct:.2f}%`",
-        f"- **Seed Capital:** `${cfg.backtest.initial_capital_usdt:.2f}` {cfg.exchange.quote_currency}",
+        f"- **Seed Capital:** `${cfg.backtest.initial_capital_usdc:.2f}` {cfg.exchange.quote_currency}",
         f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
         f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, MaxPos `{cfg.risk.max_open_positions}`, MaxOpenRisk `{cfg.risk.max_total_open_risk_pct * 100:.2f}%`, DD Halt `{cfg.risk.max_drawdown_halt_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars, LeaderGate `{leader_gate_desc}`",
         f"- **Scorecard Weights:** Return `{cfg.comparison.weight_total_return}`, Calmar `{cfg.comparison.weight_calmar}`, PF `{cfg.comparison.weight_profit_factor}`, Rolling Avg Return `{cfg.comparison.weight_oos_avg_return}`, Rolling Positive Ratio `{cfg.comparison.weight_oos_positive_ratio}`",
@@ -307,14 +307,14 @@ def run_strategy_comparison(
             f"  #{rank} {ev.label:<17} Score={item.composite_score:5.1f} | "
             f"Ret={s.total_return_pct:+6.2f}% | MaxDD={s.max_drawdown_pct:5.2f}% | "
             f"Sharpe={s.sharpe_ratio:4.2f} | PF={s.profit_factor:4.2f} | Trades={s.trade_count:3d} | "
-            f"ExclTop3=${s.pnl_excl_top3_usdt:+6.2f} | CB(D/DD)={s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
+            f"ExclTop3=${s.pnl_excl_top3_usdc:+6.2f} | CB(D/DD)={s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
             f"Roll={ev.oos_avg_return_pct:+5.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)})"
         )
         lines.append(
             f"| {rank} | `{ev.label}` | **{item.composite_score:.1f}** | {s.total_return_pct:+.2f}% | "
             f"{s.cagr_pct:+.2f}% | {s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.sharpe_ratio:.2f} | {s.trade_count} | "
-            f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.closed_pnl_usdt:+.2f} | "
-            f"${s.pnl_excl_top3_usdt:+.2f} | {s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
+            f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.closed_pnl_usdc:+.2f} | "
+            f"${s.pnl_excl_top3_usdc:+.2f} | {s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
             f"{ev.oos_avg_return_pct:+.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)}) |"
         )
     lines.append(
@@ -342,7 +342,7 @@ def run_strategy_comparison(
                 strategy=strat,
                 candles_by_symbol=candles_by_symbol,
                 market_rules=market_rules,
-                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+                initial_capital_usdc=cfg.backtest.initial_capital_usdc,
                 start_bar_offset=aligned_start_bar,
                 regime_candles_by_symbol=regime_candles_by_symbol,
                 sim_context=sim_ctx,
@@ -389,7 +389,7 @@ def run_strategy_comparison(
         lines.append(
             f"| {rank} | `{ev.label}` | {item.composite_score:.1f} | {s.total_return_pct:+.2f}% | "
             f"{s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.sharpe_ratio:.2f} | {s.trade_count} | "
-            f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.pnl_excl_top3_usdt:+.2f} | "
+            f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.pnl_excl_top3_usdc:+.2f} | "
             f"{ev.oos_avg_return_pct:+.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)}) |"
         )
 
@@ -439,7 +439,7 @@ def run_strategy_comparison(
                     strategy=s_obj,
                     candles_by_symbol=p_candles,
                     market_rules=market_rules,
-                    initial_capital_usdt=p_cfg.backtest.initial_capital_usdt,
+                    initial_capital_usdc=p_cfg.backtest.initial_capital_usdc,
                     start_bar_offset=p_start,
                     regime_candles_by_symbol=p_reg_candles,
                     sim_context=p_sim_ctx,

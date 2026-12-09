@@ -252,7 +252,7 @@ def test_mtf_entry_gating_4h_atr_stop_and_4h_boundary_open_eval() -> None:
     # At 1H bar 8 (within bullish 4H bar 1): entry allowed, stop uses 4H ATR (5 * 3.0 = 15 -> stop=85)
     cand = evaluate_mtf_entry(
         strategy=strat,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         entry_candles=h1,
         entry_bar_index=8,
         entry_prepared=h1_prep,
@@ -282,7 +282,7 @@ def test_mtf_entry_gating_4h_atr_stop_and_4h_boundary_open_eval() -> None:
     )
     cand_regime = evaluate_mtf_entry(
         strategy=strat_regime_only,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         entry_candles=h1,
         entry_bar_index=7,
         entry_prepared=strat_regime_only.prepare(h1),
@@ -302,7 +302,7 @@ def test_mtf_entry_gating_4h_atr_stop_and_4h_boundary_open_eval() -> None:
     # With allow_regime_bar_entry=False, the same bar returns None
     cand_regime_off = evaluate_mtf_entry(
         strategy=strat_regime_only,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         entry_candles=h1,
         entry_bar_index=7,
         entry_prepared=strat_regime_only.prepare(h1),
@@ -319,7 +319,7 @@ def test_mtf_entry_gating_4h_atr_stop_and_4h_boundary_open_eval() -> None:
     # At 1H bar 12 (within bearish 4H bar 2): entry blocked by 4H regime!
     blocked = evaluate_mtf_entry(
         strategy=strat,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         entry_candles=h1,
         entry_bar_index=12,
         entry_prepared=h1_prep,
@@ -336,7 +336,7 @@ def test_mtf_entry_gating_4h_atr_stop_and_4h_boundary_open_eval() -> None:
     # Open evaluation on intermediate 1H bar 8 (not 4H close) must return None
     mid_open = evaluate_mtf_open(
         strategy=strat,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         entry_candle=h1[8],
         regime_candles=h4,
         regime_bar_index=idx_map[8],
@@ -349,7 +349,7 @@ def test_mtf_entry_gating_4h_atr_stop_and_4h_boundary_open_eval() -> None:
     # Open evaluation on 4H close bar 11 (4H bar 2 close) fires ExitSignal
     close_open = evaluate_mtf_open(
         strategy=strat,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         entry_candle=h1[11],
         regime_candles=h4,
         regime_bar_index=idx_map[11],
@@ -390,7 +390,7 @@ def test_run_simulation_mtf_requires_regime_candles_and_enforces_4h_cooldown() -
             strategy=strat_err,
             candles_by_symbol={"BTC_USDC": h1},
             market_rules=rules,
-            initial_capital_usdt=Decimal("400"),
+            initial_capital_usdc=Decimal("400"),
         )
 
     # Entry fires at 1H bar 11 (4H bar 2 close), fills at 1H bar 12 open, stops out at 1H bar 13.
@@ -410,7 +410,7 @@ def test_run_simulation_mtf_requires_regime_candles_and_enforces_4h_cooldown() -
         candles_by_symbol={"BTC_USDC": h1},
         regime_candles_by_symbol={"BTC_USDC": h4},
         market_rules=rules,
-        initial_capital_usdt=Decimal("400"),
+        initial_capital_usdc=Decimal("400"),
     )
     # Trade 1: stop-out at bar 13; Trade 2: re-entry after bar 21, liquidated at end
     assert summary.trade_count == 1
@@ -434,7 +434,7 @@ class _MtfMockExchange:
 
     def get_market_rules(self, symbols: Sequence[str]) -> dict[str, MarketRules]:
         return {
-            s: MarketRules(s, s.split("_")[0], "USDT", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
+            s: MarketRules(s, s.split("_")[0], "USDC", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
             for s in symbols
         }
 
@@ -473,7 +473,7 @@ class _MtfMockExchange:
         limit_price: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        return OrderFill("ord_1", client_order_id, symbol, side, quantity, self.book_price, Decimal("0.1"), "USDT", "FILLED")
+        return OrderFill("ord_1", client_order_id, symbol, side, quantity, self.book_price, Decimal("0.1"), "USDC", "FILLED")
 
     def place_market_order(
         self,
@@ -482,7 +482,7 @@ class _MtfMockExchange:
         quantity: Decimal,
         client_order_id: str,
     ) -> OrderFill:
-        return OrderFill("ord_m", client_order_id, symbol, side, quantity, self.book_price, Decimal("0.1"), "USDT", "FILLED")
+        return OrderFill("ord_m", client_order_id, symbol, side, quantity, self.book_price, Decimal("0.1"), "USDC", "FILLED")
 
     def create_stop_order(
         self,
@@ -570,7 +570,7 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ex = _MtfMockExchange(
         balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))},
@@ -646,7 +646,7 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
         strategy_name="controlled_mtf",
         qty=Decimal("1"),
         entry_price=Decimal("100"),
-        entry_fee_usdt=Decimal("0.1"),
+        entry_fee_usdc=Decimal("0.1"),
         entry_at=now_mid,
         smart_order_id="stp_off",
         stop_price=Decimal("85"),
@@ -659,14 +659,14 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
             exit_reason="",
             qty=Decimal("1"),
             price=Decimal("100"),
-            fee_usdt=Decimal("0.1"),
-            realized_pnl_usdt=Decimal("0"),
+            fee_usdc=Decimal("0.1"),
+            realized_pnl_usdc=Decimal("0"),
             smart_order_id="stp_off",
             client_order_id="cid_test_open",
         ),
     )
     ex.balances["BTC"] = Balance("BTC", Decimal("0"), Decimal("0"))
-    ex.stops = {"stp_off": StopOrder("stp_off", "cid", "BTC_USDC", "SELL", Decimal("1"), Decimal("85"), "TRIGGERED", fill_price=Decimal("85"), fee_usdt=Decimal("0.1"))}
+    ex.stops = {"stp_off": StopOrder("stp_off", "cid", "BTC_USDC", "SELL", Decimal("1"), Decimal("85"), "TRIGGERED", fill_price=Decimal("85"), fee_usdc=Decimal("0.1"))}
     snap_before_stop = store.load_cycle_snapshot(cfg.exchange.watchlist)
     recon = reconcile_state(
         config=cfg,
@@ -695,27 +695,27 @@ def test_leader_regime_gate_allows_leader_blocks_alts_and_fails_closed() -> None
     )
     assert is_leader_regime_allowed(
         strategy=bearish_leader,
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         leader_regime_enabled=True,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
         leader_candles=h4,
         leader_bar_index=1,
         leader_prepared=None,
     ) is True
     assert is_leader_regime_allowed(
         strategy=bearish_leader,
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         leader_regime_enabled=True,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
         leader_candles=h4,
         leader_bar_index=1,
         leader_prepared=None,
     ) is False
     assert is_leader_regime_allowed(
         strategy=bearish_leader,
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         leader_regime_enabled=False,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
         leader_candles=h4,
         leader_bar_index=1,
         leader_prepared=None,
@@ -730,9 +730,9 @@ def test_leader_regime_gate_allows_leader_blocks_alts_and_fails_closed() -> None
     )
     assert is_leader_regime_allowed(
         strategy=bullish_leader,
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         leader_regime_enabled=True,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
         leader_candles=h4,
         leader_bar_index=1,
         leader_prepared={},
@@ -740,9 +740,9 @@ def test_leader_regime_gate_allows_leader_blocks_alts_and_fails_closed() -> None
     # Missing leader data fails closed for altcoins
     assert is_leader_regime_allowed(
         strategy=bullish_leader,
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         leader_regime_enabled=True,
-        leader_regime_symbol="BTC_USDT",
+        leader_regime_symbol="BTC_USDC",
         leader_candles=None,
         leader_bar_index=None,
         leader_prepared=None,

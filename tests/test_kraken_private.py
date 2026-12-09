@@ -383,7 +383,7 @@ def test_private_orders_stops_ledgers_and_selective_cancellation() -> None:
     assert triggered is not None
     assert triggered.state == "TRIGGERED"
     assert triggered.fill_price == Decimal("91450.0")
-    assert triggered.fee_usdt == Decimal("7.316")
+    assert triggered.fee_usdc == Decimal("7.316")
 
     assert adapter.get_stop_order("MISSING-1") is None
 

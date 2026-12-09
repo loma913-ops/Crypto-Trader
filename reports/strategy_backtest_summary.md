@@ -5,22 +5,22 @@
 - **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation
 - **Data Window:** 2024-09-18 21:00 UTC to 2026-12-09 11:00 UTC (19479 evaluated `HOUR_1` bars; gaps detected: `0`)
-- **Watchlist:** BTC_USDT, ETH_USDT, SOL_USDT, LINK_USDT
+- **Watchlist:** BTC_USDC, ETH_USDC, SOL_USDC, LINK_USDC
 - **Cost Assumptions:** Taker fee `0.20%` + Slippage `0.20%` per leg
-- **Shared Stop/Cooldown Config:** ATR `14` x `3.0`, Cooldown `3` HOUR_4 bars, LeaderGate `BTC_USDT Regime`
+- **Shared Stop/Cooldown Config:** ATR `14` x `3.0`, Cooldown `3` HOUR_4 bars, LeaderGate `BTC_USDC Regime`
 - **Active Risk Config:** Risk/Trade `2.00%`, Max Asset `35%`, Min Reserve `10%`, MaxPos `3`, MaxOpenRisk `4.50%`, DD Halt `25%`
 
 ## 1. Market Rules & Buy-and-Hold Benchmark (Archived Pre-Migration Baseline)
 
 | Symbol | State | Price Scale | Quantity Scale | Min Amount | Window B&H Return | Window B&H MaxDD |
 | --- | --- | --- | --- | --- | --- | --- |
-| `BTC_USDT` | NORMAL | 2 | 6 | 1 USDT | -19.32% | 67.18% |
-| `ETH_USDT` | NORMAL | 2 | 6 | 1 USDT | -38.07% | 73.94% |
-| `SOL_USDT` | NORMAL | 3 | 6 | 1 USDT | -53.54% | 81.28% |
-| `LINK_USDT` | NORMAL | 4 | 5 | 1 USDT | -31.22% | 77.02% |
+| `BTC_USDC` | NORMAL | 2 | 6 | 1 USDC | -19.32% | 67.18% |
+| `ETH_USDC` | NORMAL | 2 | 6 | 1 USDC | -38.07% | 73.94% |
+| `SOL_USDC` | NORMAL | 3 | 6 | 1 USDC | -53.54% | 81.28% |
+| `LINK_USDC` | NORMAL | 4 | 5 | 1 USDC | -31.22% | 77.02% |
 | **Equal-Weight Basket** | N/A | N/A | N/A | N/A | **-35.54%** | **71.88%** |
 
-## 2. Baseline Backtest ($400.00 USDT Seed)
+## 2. Baseline Backtest ($400.00 USDC Seed)
 
 | Metric | Value |
 | --- | --- |
@@ -38,8 +38,8 @@
 | Expectancy | $+4.21 / trade |
 | Closed PnL / Top-3 Trades / Excl. Top-3 | $+214.91 / $+111.46 / $+103.45 |
 | Live Circuit-Breaker Breaches (Daily 8% / DD 25%) | 0 / 0 |
-| Trades by Symbol | {'BTC_USDT': 20, 'ETH_USDT': 9, 'SOL_USDT': 11, 'LINK_USDT': 11} |
-| Skipped (< minAmount) | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} |
+| Trades by Symbol | {'BTC_USDC': 20, 'ETH_USDC': 9, 'SOL_USDC': 11, 'LINK_USDC': 11} |
+| Skipped (< minAmount) | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} |
 | Skipped (Reserve / Portfolio Risk Cap) | 0 / 6 |
 | Full Buy/Sell Trade Log | `reports/strategy_backtest_trades.md` |
 
@@ -61,11 +61,11 @@
 
 | Segment | Period (UTC) | Regime | Benchmark B&H | Strategy Return | MaxDD | Sharpe | Trades | PF |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Seg 1 | 2024-09-18 to 2025-03-17 | **BULL** | `BTC_USDT` +39.44% | +16.78% | 8.07% | 1.63 | 14 | 2.74 |
-| Seg 2 | 2025-03-17 to 2025-09-13 | **BULL** | `BTC_USDT` +38.10% | +23.05% | 11.06% | 2.07 | 14 | 3.16 |
-| Seg 3 | 2025-09-13 to 2026-03-12 | **BEAR** | `BTC_USDT` -39.47% | +1.30% | 3.74% | 0.47 | 3 | 2.11 |
-| Seg 4 | 2026-03-12 to 2026-09-08 | **SIDEWAYS** | `BTC_USDT` +11.86% | +3.05% | 8.41% | 0.45 | 15 | 1.36 |
-| Seg 5 | 2026-09-08 to 2026-12-09 | **BEAR** | `BTC_USDT` -38.07% | +4.14% | 4.37% | 1.30 | 4 | 3.99 |
+| Seg 1 | 2024-09-18 to 2025-03-17 | **BULL** | `BTC_USDC` +39.44% | +16.78% | 8.07% | 1.63 | 14 | 2.74 |
+| Seg 2 | 2025-03-17 to 2025-09-13 | **BULL** | `BTC_USDC` +38.10% | +23.05% | 11.06% | 2.07 | 14 | 3.16 |
+| Seg 3 | 2025-09-13 to 2026-03-12 | **BEAR** | `BTC_USDC` -39.47% | +1.30% | 3.74% | 0.47 | 3 | 2.11 |
+| Seg 4 | 2026-03-12 to 2026-09-08 | **SIDEWAYS** | `BTC_USDC` +11.86% | +3.05% | 8.41% | 0.45 | 15 | 1.36 |
+| Seg 5 | 2026-09-08 to 2026-12-09 | **BEAR** | `BTC_USDC` -38.07% | +4.14% | 4.37% | 1.30 | 4 | 3.99 |
 
 | Regime Aggregate | Segments | Avg Strategy Return | Avg Benchmark B&H | Worst MaxDD | Avg Sharpe | Total Trades |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -73,19 +73,19 @@
 | **SIDEWAYS** | 1 | +3.05% | +11.86% | 8.41% | 0.45 | 15 |
 | **BEAR** | 2 | +2.72% | -38.77% | 4.37% | 0.89 | 7 |
 
-## 5. `minAmount` & Canary Capital Feasibility (USDT)
+## 5. `minAmount` & Canary Capital Feasibility (USDC)
 
-| Capital (USDT) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |
+| Capital (USDC) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |
 | --- | --- | --- | --- | --- |
-| $50 | 50 | 2 | {'BTC_USDT': 1, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.78% |
-| $100 | 50 | 2 | {'BTC_USDT': 1, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.78% |
-| $150 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
-| $200 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
-| $300 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
-| $400 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
-| $500 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.72% |
-| $1000 | 51 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +51.26% |
-| $2500 | 51 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +51.26% |
-| $5000 | 51 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +51.26% |
+| $50 | 50 | 2 | {'BTC_USDC': 1, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.78% |
+| $100 | 50 | 2 | {'BTC_USDC': 1, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.78% |
+| $150 | 51 | 1 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.73% |
+| $200 | 51 | 1 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.73% |
+| $300 | 51 | 1 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.73% |
+| $400 | 51 | 1 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.73% |
+| $500 | 51 | 1 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 1} | +53.72% |
+| $1000 | 51 | 0 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 0} | +51.26% |
+| $2500 | 51 | 0 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 0} | +51.26% |
+| $5000 | 51 | 0 | {'BTC_USDC': 0, 'ETH_USDC': 0, 'SOL_USDC': 0, 'LINK_USDC': 0} | +51.26% |
 
-**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdt` (zero `minAmount` skips): `$1000`.
+**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdc` (zero `minAmount` skips): `$1000`.

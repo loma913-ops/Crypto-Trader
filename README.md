@@ -170,7 +170,7 @@ Position sizing and portfolio circuit breakers are configured under `[risk]` in 
 - **`max_open_positions`:** Maximum number of concurrent open positions allowed across the portfolio.
 - **`max_total_open_risk_pct`:** Maximum aggregate mark-to-market stop-loss risk across all open positions as a fraction of effective equity (new entries are scaled down or blocked once the portfolio open-risk budget is reached).
 - **`daily_loss_halt_pct`:** Equity drop from the daily baseline that triggers a `FINANCIAL` halt (`HALTED_SOFT`), requiring `/resume confirm <nonce>` in Telegram.
-- **`max_drawdown_halt_pct`:** Equity drop from the portfolio High-Water Mark (`hwm_usdt`, adjusted for manual cashflows) that triggers a `FINANCIAL` halt (`HALTED_SOFT`).
+- **`max_drawdown_halt_pct`:** Equity drop from the portfolio High-Water Mark (`hwm_usdc`, adjusted for manual cashflows) that triggers a `FINANCIAL` halt (`HALTED_SOFT`).
 - **`max_consecutive_errors`:** Number of consecutive cycle/API/reconciliation errors that triggers an `OPERATIONAL` halt (`HALTED_SOFT`).
 
 ### Risk Profiles
@@ -269,4 +269,4 @@ uv run python scripts/verify_kraken_readonly.py --days 14
 
 - **Stage 1 (Complete):** Pluggable 7-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Kraken Pro public adapter, strategy comparison framework, anti-overfitting Sharpe/bootstrap/walk-forward validation, unit tests, and historical validation.
 - **Stage 2 (Implemented; Pending Live Soak):** Firebase Cloud Functions (2nd gen, `europe-west4`), backend-only Firestore store and `firestore.rules`, `gemini-3.8-flash` veto gate, `defusedxml` RSS/venue health aggregator, conservative `PaperAdapter`, authenticated Telegram webhook, and deploy/bootstrap CLI scripts.
-- **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdt` >= `$50` USDC) graduating to full Live mode.
+- **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdc` >= `$50` USDC) graduating to full Live mode.

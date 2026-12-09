@@ -101,7 +101,7 @@ class RuntimeConfigDoc:
     halted: bool
     halt_reason: str
     halt_type: str
-    max_capital_override_usdt: Decimal | None
+    max_capital_override_usdc: Decimal | None
     revision: int
     updated_at: datetime | None
 
@@ -110,10 +110,10 @@ class RuntimeConfigDoc:
 class PortfolioStateDoc:
     """Live equity, cashflow-adjusted HWM, and two-step confirmation state in state/portfolio."""
 
-    equity_usdt: Decimal
-    free_usdt: Decimal
-    hwm_usdt: Decimal
-    daily_baseline_usdt: Decimal
+    equity_usdc: Decimal
+    free_usdc: Decimal
+    hwm_usdc: Decimal
+    daily_baseline_usdc: Decimal
     daily_baseline_at: datetime
     last_wallet_sync_at: datetime
     consecutive_errors: int
@@ -147,7 +147,7 @@ class PositionDoc:
     strategy_name: str
     qty: Decimal
     entry_price: Decimal
-    entry_fee_usdt: Decimal
+    entry_fee_usdc: Decimal
     entry_at: datetime | None
     smart_order_id: str
     stop_price: Decimal
@@ -167,8 +167,8 @@ class PositionEventDoc:
     exit_reason: str
     qty: Decimal
     price: Decimal
-    fee_usdt: Decimal
-    realized_pnl_usdt: Decimal
+    fee_usdc: Decimal
+    realized_pnl_usdc: Decimal
     smart_order_id: str
     client_order_id: str
     created_at: datetime | None = None
@@ -181,7 +181,7 @@ class CycleRecordDoc:
     cycle_id: str
     strategy_name: str
     candle_close_at: datetime
-    equity_usdt: Decimal
+    equity_usdc: Decimal
     signals: list[dict[str, Any]]
     actions: list[dict[str, Any]]
     errors: list[str]
@@ -232,7 +232,7 @@ class CashflowDoc:
     type: str
     asset: str
     amount: Decimal
-    usdt_value: Decimal
+    usdc_value: Decimal
     exchange_completed_at: datetime
     processed_at: datetime | None = None
 
@@ -250,7 +250,7 @@ class PaperStopOrderRecord:
     state: str
     created_at: datetime
     fill_price: Decimal | None = None
-    fee_usdt: Decimal | None = None
+    fee_usdc: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -330,9 +330,9 @@ class FirestoreStore:
             halted=_to_bool(data.get("halted"), "config/runtime.halted"),
             halt_reason=_to_str(data.get("halt_reason"), "config/runtime.halt_reason"),
             halt_type=halt_type,
-            max_capital_override_usdt=_opt_decimal(
-                data.get("max_capital_override_usdt"),
-                "config/runtime.max_capital_override_usdt",
+            max_capital_override_usdc=_opt_decimal(
+                data.get("max_capital_override_usdc"),
+                "config/runtime.max_capital_override_usdc",
             ),
             revision=_to_int(data.get("revision"), "config/runtime.revision"),
             updated_at=_opt_utc_dt(data.get("updatedAt"), "config/runtime.updatedAt"),
@@ -347,11 +347,11 @@ class FirestoreStore:
         if action not in VALID_CONFIRM_ACTIONS:
             raise StoreError(f"Invalid pending_confirm_action: {action!r}")
         return PortfolioStateDoc(
-            equity_usdt=_req_decimal(data.get("equity_usdt"), "state/portfolio.equity_usdt"),
-            free_usdt=_req_decimal(data.get("free_usdt"), "state/portfolio.free_usdt"),
-            hwm_usdt=_req_decimal(data.get("hwm_usdt"), "state/portfolio.hwm_usdt"),
-            daily_baseline_usdt=_req_decimal(
-                data.get("daily_baseline_usdt"), "state/portfolio.daily_baseline_usdt"
+            equity_usdc=_req_decimal(data.get("equity_usdc"), "state/portfolio.equity_usdc"),
+            free_usdc=_req_decimal(data.get("free_usdc"), "state/portfolio.free_usdc"),
+            hwm_usdc=_req_decimal(data.get("hwm_usdc"), "state/portfolio.hwm_usdc"),
+            daily_baseline_usdc=_req_decimal(
+                data.get("daily_baseline_usdc"), "state/portfolio.daily_baseline_usdc"
             ),
             daily_baseline_at=_req_utc_dt(
                 data.get("daily_baseline_at"), "state/portfolio.daily_baseline_at"
@@ -390,7 +390,7 @@ class FirestoreStore:
             strategy_name="",
             qty=Decimal("0"),
             entry_price=Decimal("0"),
-            entry_fee_usdt=Decimal("0"),
+            entry_fee_usdc=Decimal("0"),
             entry_at=None,
             smart_order_id="",
             stop_price=Decimal("0"),
@@ -411,8 +411,8 @@ class FirestoreStore:
             strategy_name=_to_str(data.get("strategy_name"), f"positions/{symbol}.strategy_name"),
             qty=_req_decimal(data.get("qty"), f"positions/{symbol}.qty"),
             entry_price=_req_decimal(data.get("entry_price"), f"positions/{symbol}.entry_price"),
-            entry_fee_usdt=_req_decimal(
-                data.get("entry_fee_usdt"), f"positions/{symbol}.entry_fee_usdt"
+            entry_fee_usdc=_req_decimal(
+                data.get("entry_fee_usdc"), f"positions/{symbol}.entry_fee_usdc"
             ),
             entry_at=_opt_utc_dt(data.get("entry_at"), f"positions/{symbol}.entry_at"),
             smart_order_id=_to_str(data.get("smart_order_id"), f"positions/{symbol}.smart_order_id"),
@@ -459,8 +459,8 @@ class FirestoreStore:
                 fill_price=_opt_decimal(
                     item.get("fill_price"), f"stop_orders.{oid}.fill_price"
                 ),
-                fee_usdt=_opt_decimal(
-                    item.get("fee_usdt"), f"stop_orders.{oid}.fee_usdt"
+                fee_usdc=_opt_decimal(
+                    item.get("fee_usdc"), f"stop_orders.{oid}.fee_usdc"
                 ),
             )
         return PaperAccountDoc(
@@ -611,7 +611,7 @@ class FirestoreStore:
         halted: bool | None = None,
         halt_reason: str | None = None,
         halt_type: str | None = None,
-        max_capital_override_usdt: Decimal | None = None,
+        max_capital_override_usdc: Decimal | None = None,
         clear_max_capital_override: bool = False,
     ) -> RuntimeConfigDoc:
         """Transactionally update config/runtime enforcing optimistic revision concurrency."""
@@ -633,11 +633,11 @@ class FirestoreStore:
             next_halt_type = current.halt_type if halt_type is None else halt_type.upper()
             if next_halt_type not in VALID_HALT_TYPES:
                 raise StoreError(f"Invalid halt_type {next_halt_type!r}")
-            next_override = current.max_capital_override_usdt
+            next_override = current.max_capital_override_usdc
             if clear_max_capital_override:
                 next_override = None
-            elif max_capital_override_usdt is not None:
-                next_override = max_capital_override_usdt
+            elif max_capital_override_usdc is not None:
+                next_override = max_capital_override_usdc
 
             next_paused = current.paused if paused is None else paused
             next_halted = current.halted if halted is None else halted
@@ -652,7 +652,7 @@ class FirestoreStore:
                     "halted": next_halted,
                     "halt_reason": next_reason,
                     "halt_type": next_halt_type,
-                    "max_capital_override_usdt": str(next_override) if next_override is not None else None,
+                    "max_capital_override_usdc": str(next_override) if next_override is not None else None,
                     "revision": next_rev,
                     "updatedAt": self._server_timestamp,
                 },
@@ -663,7 +663,7 @@ class FirestoreStore:
                 halted=next_halted,
                 halt_reason=next_reason,
                 halt_type=next_halt_type,
-                max_capital_override_usdt=next_override,
+                max_capital_override_usdc=next_override,
                 revision=next_rev,
                 updated_at=self._now_fn(),
             )
@@ -674,10 +674,10 @@ class FirestoreStore:
         self,
         expected_revision: int,
         *,
-        equity_usdt: Decimal | None = None,
-        free_usdt: Decimal | None = None,
-        hwm_usdt: Decimal | None = None,
-        daily_baseline_usdt: Decimal | None = None,
+        equity_usdc: Decimal | None = None,
+        free_usdc: Decimal | None = None,
+        hwm_usdc: Decimal | None = None,
+        daily_baseline_usdc: Decimal | None = None,
         daily_baseline_at: datetime | None = None,
         last_wallet_sync_at: datetime | None = None,
         consecutive_errors: int | None = None,
@@ -701,10 +701,10 @@ class FirestoreStore:
                     f"state/portfolio revision mismatch: expected {expected_revision}, got {current.revision}"
                 )
 
-            next_equity = current.equity_usdt if equity_usdt is None else equity_usdt
-            next_free = current.free_usdt if free_usdt is None else free_usdt
-            next_hwm = current.hwm_usdt if hwm_usdt is None else hwm_usdt
-            next_daily = current.daily_baseline_usdt if daily_baseline_usdt is None else daily_baseline_usdt
+            next_equity = current.equity_usdc if equity_usdc is None else equity_usdc
+            next_free = current.free_usdc if free_usdc is None else free_usdc
+            next_hwm = current.hwm_usdc if hwm_usdc is None else hwm_usdc
+            next_daily = current.daily_baseline_usdc if daily_baseline_usdc is None else daily_baseline_usdc
             next_daily_at = current.daily_baseline_at if daily_baseline_at is None else daily_baseline_at
             next_sync_at = current.last_wallet_sync_at if last_wallet_sync_at is None else last_wallet_sync_at
             next_errors = current.consecutive_errors if consecutive_errors is None else consecutive_errors
@@ -744,10 +744,10 @@ class FirestoreStore:
             tx.update(
                 ref,
                 {
-                    "equity_usdt": str(next_equity),
-                    "free_usdt": str(next_free),
-                    "hwm_usdt": str(next_hwm),
-                    "daily_baseline_usdt": str(next_daily),
+                    "equity_usdc": str(next_equity),
+                    "free_usdc": str(next_free),
+                    "hwm_usdc": str(next_hwm),
+                    "daily_baseline_usdc": str(next_daily),
                     "daily_baseline_at": next_daily_at,
                     "last_wallet_sync_at": next_sync_at,
                     "consecutive_errors": next_errors,
@@ -761,10 +761,10 @@ class FirestoreStore:
                 },
             )
             return PortfolioStateDoc(
-                equity_usdt=next_equity,
-                free_usdt=next_free,
-                hwm_usdt=next_hwm,
-                daily_baseline_usdt=next_daily,
+                equity_usdc=next_equity,
+                free_usdc=next_free,
+                hwm_usdc=next_hwm,
+                daily_baseline_usdc=next_daily,
                 daily_baseline_at=next_daily_at,
                 last_wallet_sync_at=next_sync_at,
                 consecutive_errors=next_errors,
@@ -788,7 +788,7 @@ class FirestoreStore:
         strategy_name: str,
         qty: Decimal,
         entry_price: Decimal,
-        entry_fee_usdt: Decimal,
+        entry_fee_usdc: Decimal,
         entry_at: datetime | None,
         smart_order_id: str,
         stop_price: Decimal,
@@ -822,7 +822,7 @@ class FirestoreStore:
                 "strategy_name": strategy_name,
                 "qty": str(qty),
                 "entry_price": str(entry_price),
-                "entry_fee_usdt": str(entry_fee_usdt),
+                "entry_fee_usdc": str(entry_fee_usdc),
                 "entry_at": entry_at,
                 "smart_order_id": smart_order_id,
                 "stop_price": str(stop_price),
@@ -837,8 +837,8 @@ class FirestoreStore:
                 "exit_reason": event.exit_reason,
                 "qty": str(event.qty),
                 "price": str(event.price),
-                "fee_usdt": str(event.fee_usdt),
-                "realized_pnl_usdt": str(event.realized_pnl_usdt),
+                "fee_usdc": str(event.fee_usdc),
+                "realized_pnl_usdc": str(event.realized_pnl_usdc),
                 "smart_order_id": event.smart_order_id,
                 "client_order_id": event.client_order_id,
                 "createdAt": self._server_timestamp,
@@ -851,7 +851,7 @@ class FirestoreStore:
                 strategy_name=strategy_name,
                 qty=qty,
                 entry_price=entry_price,
-                entry_fee_usdt=entry_fee_usdt,
+                entry_fee_usdc=entry_fee_usdc,
                 entry_at=entry_at,
                 smart_order_id=smart_order_id,
                 stop_price=stop_price,
@@ -873,8 +873,8 @@ class FirestoreStore:
                 "exit_reason": event.exit_reason,
                 "qty": str(event.qty),
                 "price": str(event.price),
-                "fee_usdt": str(event.fee_usdt),
-                "realized_pnl_usdt": str(event.realized_pnl_usdt),
+                "fee_usdc": str(event.fee_usdc),
+                "realized_pnl_usdc": str(event.realized_pnl_usdc),
                 "smart_order_id": event.smart_order_id,
                 "client_order_id": event.client_order_id,
                 "createdAt": self._server_timestamp,
@@ -895,7 +895,7 @@ class FirestoreStore:
                     "type": cashflow.type,
                     "asset": cashflow.asset,
                     "amount": str(cashflow.amount),
-                    "usdt_value": str(cashflow.usdt_value),
+                    "usdc_value": str(cashflow.usdc_value),
                     "exchange_completed_at": cashflow.exchange_completed_at,
                     "processedAt": self._server_timestamp,
                 },
@@ -910,7 +910,7 @@ class FirestoreStore:
             {
                 "strategy_name": record.strategy_name,
                 "candle_close_at": record.candle_close_at,
-                "equity_usdt": str(record.equity_usdt),
+                "equity_usdc": str(record.equity_usdc),
                 "signals": record.signals,
                 "actions": record.actions,
                 "errors": record.errors,
@@ -1060,7 +1060,7 @@ class FirestoreStore:
                     "state": rec.state,
                     "created_at": rec.created_at,
                     "fill_price": str(rec.fill_price) if rec.fill_price is not None else None,
-                    "fee_usdt": str(rec.fee_usdt) if rec.fee_usdt is not None else None,
+                    "fee_usdc": str(rec.fee_usdc) if rec.fee_usdc is not None else None,
                 }
                 for oid, rec in new_stops.items()
             }
@@ -1088,7 +1088,7 @@ class FirestoreStore:
         *,
         symbols: Sequence[str],
         quote_currency: str,
-        initial_capital_usdt: Decimal,
+        initial_capital_usdc: Decimal,
         force: bool = False,
     ) -> dict[str, str]:
         """Explicit idempotent CLI bootstrap for SHADOW mode and initial portfolio state."""
@@ -1113,7 +1113,7 @@ class FirestoreStore:
                 "halted": False,
                 "halt_reason": "",
                 "halt_type": "NONE",
-                "max_capital_override_usdt": None,
+                "max_capital_override_usdc": None,
                 "revision": 1,
                 "updatedAt": self._server_timestamp,
             },
@@ -1122,10 +1122,10 @@ class FirestoreStore:
             self._portfolio_ref(),
             "state/portfolio",
             {
-                "equity_usdt": str(initial_capital_usdt),
-                "free_usdt": str(initial_capital_usdt),
-                "hwm_usdt": str(initial_capital_usdt),
-                "daily_baseline_usdt": str(initial_capital_usdt),
+                "equity_usdc": str(initial_capital_usdc),
+                "free_usdc": str(initial_capital_usdc),
+                "hwm_usdc": str(initial_capital_usdc),
+                "daily_baseline_usdc": str(initial_capital_usdc),
                 "daily_baseline_at": day_start_utc,
                 "last_wallet_sync_at": now,
                 "consecutive_errors": 0,
@@ -1142,7 +1142,7 @@ class FirestoreStore:
             self._paper_ref(),
             "paper_state/account",
             {
-                "balances": {quote_currency: str(initial_capital_usdt)},
+                "balances": {quote_currency: str(initial_capital_usdc)},
                 "stop_orders": {},
                 "revision": 1,
                 "updatedAt": self._server_timestamp,
@@ -1158,7 +1158,7 @@ class FirestoreStore:
                     "strategy_name": "",
                     "qty": "0",
                     "entry_price": "0",
-                    "entry_fee_usdt": "0",
+                    "entry_fee_usdc": "0",
                     "entry_at": None,
                     "smart_order_id": "",
                     "stop_price": "0",

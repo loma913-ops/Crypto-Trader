@@ -27,10 +27,10 @@ from ops.store import (
 class ReconciliationResult:
     """Outcome of reconciling exchange balances, Smart Orders, cashflows, and breakers."""
 
-    equity_usdt: Decimal
-    free_usdt: Decimal
-    hwm_usdt: Decimal
-    daily_baseline_usdt: Decimal
+    equity_usdc: Decimal
+    free_usdc: Decimal
+    hwm_usdc: Decimal
+    daily_baseline_usdc: Decimal
     daily_baseline_at: datetime
     triggered_stops: tuple[str, ...]
     synced_cashflows: int
@@ -89,8 +89,8 @@ def reconcile_state(
             latest_close_dt_by_sym[sym] = now
 
     # 2. Reconcile external deposits/withdrawals in CANARY/LIVE mode to protect HWM from cashflows.
-    hwm_usdt = portfolio.hwm_usdt
-    daily_baseline_usdt = portfolio.daily_baseline_usdt
+    hwm_usdc = portfolio.hwm_usdc
+    daily_baseline_usdc = portfolio.daily_baseline_usdc
     daily_baseline_at = portfolio.daily_baseline_at
     synced_cashflows = 0
 
@@ -99,7 +99,7 @@ def reconcile_state(
         start_ms = max(0, int(portfolio.last_wallet_sync_at.timestamp() * 1000) - lookback_ms)
         end_ms = int(now.timestamp() * 1000)
         activities = adapter.get_wallet_activity(start_ms, end_ms)
-        net_cashflow_usdt = Decimal("0")
+        net_cashflow_usdc = Decimal("0")
         allowed_assets = {quote, *(split_symbol(s, quote)[0] for s in config.exchange.watchlist)}
 
         for act in activities:
@@ -116,7 +116,7 @@ def reconcile_state(
                         type=cf_type,
                         asset=act_asset,
                         amount=act.amount,
-                        usdt_value=Decimal("0"),
+                        usdc_value=Decimal("0"),
                         exchange_completed_at=completed_dt,
                     )
                 )
@@ -127,7 +127,7 @@ def reconcile_state(
                 continue
 
             if act_asset == quote:
-                usdt_val = act.amount
+                usdc_val = act.amount
             else:
                 pair = f"{act_asset}_{quote}"
                 spot_price = latest_price_by_sym.get(pair)
@@ -136,7 +136,7 @@ def reconcile_state(
                         f"Cashflow {act.tx_id} ({act_asset}) skipped: no {pair} price available."
                     )
                     continue
-                usdt_val = act.amount * spot_price
+                usdc_val = act.amount * spot_price
 
             inserted = store.record_cashflow_if_new(
                 CashflowDoc(
@@ -144,22 +144,22 @@ def reconcile_state(
                     type=cf_type,
                     asset=act_asset,
                     amount=act.amount,
-                    usdt_value=usdt_val,
+                    usdc_value=usdc_val,
                     exchange_completed_at=completed_dt,
                 )
             )
             if inserted:
                 synced_cashflows += 1
                 if cf_type == "DEPOSIT":
-                    net_cashflow_usdt += usdt_val
-                    alerts.append(f"Cashflow synced: +{usdt_val:.2f} {quote} ({act_asset} deposit)")
+                    net_cashflow_usdc += usdc_val
+                    alerts.append(f"Cashflow synced: +{usdc_val:.2f} {quote} ({act_asset} deposit)")
                 elif cf_type == "WITHDRAWAL":
-                    net_cashflow_usdt -= usdt_val
-                    alerts.append(f"Cashflow synced: -{usdt_val:.2f} {quote} ({act_asset} withdrawal)")
+                    net_cashflow_usdc -= usdc_val
+                    alerts.append(f"Cashflow synced: -{usdc_val:.2f} {quote} ({act_asset} withdrawal)")
 
-        if net_cashflow_usdt != Decimal("0"):
-            hwm_usdt = max(Decimal("0"), hwm_usdt + net_cashflow_usdt)
-            daily_baseline_usdt = max(Decimal("0"), daily_baseline_usdt + net_cashflow_usdt)
+        if net_cashflow_usdc != Decimal("0"):
+            hwm_usdc = max(Decimal("0"), hwm_usdc + net_cashflow_usdc)
+            daily_baseline_usdc = max(Decimal("0"), daily_baseline_usdc + net_cashflow_usdc)
 
     # 3. Detect off-cycle Smart Order triggers and unprotected OPEN positions.
     triggered_stops: list[str] = []
@@ -208,8 +208,8 @@ def reconcile_state(
                 else pos.stop_price
             )
             exit_fee = (
-                stop_info.fee_usdt
-                if (stop_info is not None and stop_info.fee_usdt is not None)
+                stop_info.fee_usdc
+                if (stop_info is not None and stop_info.fee_usdc is not None)
                 else Decimal("0")
             )
             sell_qty = (
@@ -218,7 +218,7 @@ def reconcile_state(
                 else pos.qty
             )
             net_proceeds = (sell_qty * exit_price) - exit_fee
-            cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+            cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdc
             realized_pnl = net_proceeds - cost_basis
             cooldown_until = latest_close_dt_by_sym.get(sym, now) + cooldown_delta
 
@@ -229,7 +229,7 @@ def reconcile_state(
                 strategy_name="",
                 qty=Decimal("0"),
                 entry_price=Decimal("0"),
-                entry_fee_usdt=Decimal("0"),
+                entry_fee_usdc=Decimal("0"),
                 entry_at=None,
                 smart_order_id="",
                 stop_price=Decimal("0"),
@@ -242,8 +242,8 @@ def reconcile_state(
                     exit_reason="STOP_TRIGGERED",
                     qty=sell_qty,
                     price=exit_price,
-                    fee_usdt=exit_fee,
-                    realized_pnl_usdt=realized_pnl,
+                    fee_usdc=exit_fee,
+                    realized_pnl_usdc=realized_pnl,
                     smart_order_id=pos.smart_order_id,
                     client_order_id=stop_info.client_order_id if stop_info else "",
                 ),
@@ -265,8 +265,8 @@ def reconcile_state(
 
     # 4. Enforce minAmount dust boundary & compute total mark-to-market equity.
     quote_bal = balances.get(quote)
-    free_usdt = quote_bal.available if quote_bal else Decimal("0")
-    equity_usdt = quote_bal.total if quote_bal else Decimal("0")
+    free_usdc = quote_bal.available if quote_bal else Decimal("0")
+    equity_usdc = quote_bal.total if quote_bal else Decimal("0")
     mismatch_symbols: list[str] = []
 
     for sym in config.exchange.watchlist:
@@ -284,7 +284,7 @@ def reconcile_state(
                 )
             continue
         notional = bal_total * mark_price
-        equity_usdt += notional
+        equity_usdc += notional
 
         pos = positions.get(sym)
         min_amt = rules.min_amount
@@ -293,17 +293,17 @@ def reconcile_state(
 
     # 5. Reset daily baseline on UTC day boundary (after cashflow adjustment) and update HWM.
     if now.date() > daily_baseline_at.astimezone(timezone.utc).date():
-        daily_baseline_usdt = equity_usdt
+        daily_baseline_usdc = equity_usdc
         daily_baseline_at = midnight_utc(now)
 
-    if equity_usdt > hwm_usdt:
-        hwm_usdt = equity_usdt
+    if equity_usdc > hwm_usdc:
+        hwm_usdc = equity_usdc
 
     # 6. Evaluate financial and operational circuit breakers.
     cb = evaluate_circuit_breakers(
-        equity_usdt=equity_usdt,
-        daily_baseline_usdt=daily_baseline_usdt,
-        hwm_usdt=hwm_usdt,
+        equity_usdc=equity_usdc,
+        daily_baseline_usdc=daily_baseline_usdc,
+        hwm_usdc=hwm_usdc,
         consecutive_errors=portfolio.consecutive_errors,
         risk_cfg=config.risk,
     )
@@ -336,19 +336,19 @@ def reconcile_state(
 
     portfolio = store.update_portfolio_state(
         portfolio.revision,
-        equity_usdt=equity_usdt,
-        free_usdt=free_usdt,
-        hwm_usdt=hwm_usdt,
-        daily_baseline_usdt=daily_baseline_usdt,
+        equity_usdc=equity_usdc,
+        free_usdc=free_usdc,
+        hwm_usdc=hwm_usdc,
+        daily_baseline_usdc=daily_baseline_usdc,
         daily_baseline_at=daily_baseline_at,
         last_wallet_sync_at=now,
     )
 
     return ReconciliationResult(
-        equity_usdt=equity_usdt,
-        free_usdt=free_usdt,
-        hwm_usdt=hwm_usdt,
-        daily_baseline_usdt=daily_baseline_usdt,
+        equity_usdc=equity_usdc,
+        free_usdc=free_usdc,
+        hwm_usdc=hwm_usdc,
+        daily_baseline_usdc=daily_baseline_usdc,
         daily_baseline_at=daily_baseline_at,
         triggered_stops=tuple(triggered_stops),
         synced_cashflows=synced_cashflows,

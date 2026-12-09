@@ -27,8 +27,8 @@ def _summary(
 ) -> BacktestSummary:
     return BacktestSummary(
         strategy_name="test",
-        initial_capital_usdt=Decimal("400"),
-        final_equity_usdt=Decimal("400") * (Decimal("1") + Decimal(ret) / Decimal("100")),
+        initial_capital_usdc=Decimal("400"),
+        final_equity_usdc=Decimal("400") * (Decimal("1") + Decimal(ret) / Decimal("100")),
         total_return_pct=Decimal(ret),
         cagr_pct=Decimal(ret),
         max_drawdown_pct=Decimal(dd),
@@ -36,10 +36,10 @@ def _summary(
         trade_count=trades,
         win_rate_pct=Decimal("40"),
         profit_factor=Decimal(pf),
-        expectancy_usdt=Decimal("0.2"),
-        closed_pnl_usdt=Decimal("10"),
-        top3_trades_pnl_usdt=Decimal("5"),
-        pnl_excl_top3_usdt=Decimal("5"),
+        expectancy_usdc=Decimal("0.2"),
+        closed_pnl_usdc=Decimal("10"),
+        top3_trades_pnl_usdc=Decimal("5"),
+        pnl_excl_top3_usdc=Decimal("5"),
         daily_halt_breaches=0,
         drawdown_halt_breaches=0,
         open_positions_at_end=0,
@@ -152,7 +152,7 @@ def test_rolling_and_anchored_walk_forward_with_fallback() -> None:
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",), candle_interval="DAY_1", candle_interval_seconds=86400),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",), candle_interval="DAY_1", candle_interval_seconds=86400),
         strategy=replace(
             cfg.strategy,
             mtf=replace(cfg.strategy.mtf, enabled=False),
@@ -176,10 +176,10 @@ def test_rolling_and_anchored_walk_forward_with_fallback() -> None:
         ),
     )
     rules = {
-        "BTC_USDT": MarketRules(
-            symbol="BTC_USDT",
+        "BTC_USDC": MarketRules(
+            symbol="BTC_USDC",
             base_asset="BTC",
-            quote_asset="USDT",
+            quote_asset="USDC",
             price_scale=2,
             quantity_scale=4,
             min_amount=Decimal("1"),
@@ -216,7 +216,7 @@ def test_rolling_and_anchored_walk_forward_with_fallback() -> None:
     wf_rolling = run_rolling_walk_forward(
         cfg=cfg,
         strategy_name="donchian_ema",
-        candles_by_symbol={"BTC_USDT": candles},
+        candles_by_symbol={"BTC_USDC": candles},
         market_rules=rules,
         common_ts=[c.open_time_ms for c in candles],
         aligned_start=4,
@@ -234,7 +234,7 @@ def test_rolling_and_anchored_walk_forward_with_fallback() -> None:
     wf_anchored = run_rolling_walk_forward(
         cfg=cfg_anchored,
         strategy_name="donchian_ema",
-        candles_by_symbol={"BTC_USDT": candles},
+        candles_by_symbol={"BTC_USDC": candles},
         market_rules=rules,
         common_ts=[c.open_time_ms for c in candles],
         aligned_start=4,

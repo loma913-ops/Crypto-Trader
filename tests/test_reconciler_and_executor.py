@@ -195,7 +195,7 @@ def test_reconciler_dust_vs_unexplained_balance_and_cashflow_hwm() -> None:
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
     # Switch runtime to CANARY to verify wallet activity cashflow adjustment.
@@ -226,7 +226,7 @@ def test_reconciler_dust_vs_unexplained_balance_and_cashflow_hwm() -> None:
     )
     assert recon.mismatch_symbols == ()
     assert recon.synced_cashflows == 1
-    assert recon.hwm_usdt == Decimal("300.50")  # max(400 - 100, 300.50)
+    assert recon.hwm_usdc == Decimal("300.50")  # max(400 - 100, 300.50)
     assert recon.halted_now is False
 
     # Now introduce >= minAmount unexplained ETH balance -> HALTED_SOFT!
@@ -318,7 +318,7 @@ def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles)
     ex.fill_qty_override = Decimal("0.005")  # 0.005 * 100 = 0.50 < minAmount 1.0
@@ -366,7 +366,7 @@ def test_executor_daily_heartbeat_vs_quiet_cycle(monkeypatch: pytest.MonkeyPatch
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles_hb)
     monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy())
@@ -415,7 +415,7 @@ def test_reconciler_requires_market_rules_without_fallback() -> None:
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
     candles = {s: _make_candles(10) for s in cfg.exchange.watchlist}
@@ -448,7 +448,7 @@ def test_executor_unfilled_exit_keeps_position_open_and_halts(
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles)
 
@@ -508,7 +508,7 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles)
 
@@ -561,7 +561,7 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
     store_hb.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     sub_candles = []
     start_sub = datetime(2026, 12, 7, 21, 15, tzinfo=timezone.utc)
@@ -605,7 +605,7 @@ def test_execute_flatten_survives_single_symbol_orderbook_error() -> None:
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     candles = {s: _make_candles(10) for s in cfg.exchange.watchlist}
 
@@ -683,7 +683,7 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
     store1.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ex1 = _MockExchange(
         balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))},
@@ -713,7 +713,7 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
     store2.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     snap2 = store2.load_cycle_snapshot(cfg.exchange.watchlist)
     for open_sym in ("BTC_USDC", "ETH_USDC", "SOL_USDC"):
@@ -724,7 +724,7 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
             strategy_name="stub_strat",
             qty=Decimal("0.5"),
             entry_price=Decimal("100"),
-            entry_fee_usdt=Decimal("0.1"),
+            entry_fee_usdc=Decimal("0.1"),
             entry_at=now - timedelta(hours=4),
             smart_order_id=f"stp_{open_sym}",
             stop_price=Decimal("98"),

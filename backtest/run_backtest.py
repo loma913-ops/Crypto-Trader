@@ -21,7 +21,7 @@ from config import AgentConfig, load_config
 from core.risk import (
     adjust_free_quote_for_entry_fee,
     calculate_position_size,
-    compute_open_position_risk_usdt,
+    compute_open_position_risk_usdc,
     evaluate_circuit_breakers,
     floor_to_scale,
 )
@@ -46,7 +46,7 @@ class _SimPosition:
     symbol: str
     qty: Decimal
     entry_price: Decimal
-    entry_fee_usdt: Decimal
+    entry_fee_usdc: Decimal
     stop_price: Decimal
     entry_bar: int
     entry_time_ms: int
@@ -62,14 +62,14 @@ class SimulatedTrade:
     qty: Decimal
     entry_price: Decimal
     exit_price: Decimal
-    net_pnl_usdt: Decimal
+    net_pnl_usdc: Decimal
     return_pct: Decimal
     exit_reason: str
     bars_held: int
     entry_time_ms: int
     exit_time_ms: int
-    entry_fee_usdt: Decimal
-    exit_fee_usdt: Decimal
+    entry_fee_usdc: Decimal
+    exit_fee_usdc: Decimal
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ class OpenSimulatedPosition:
     qty: Decimal
     entry_time_ms: int
     entry_price: Decimal
-    entry_fee_usdt: Decimal
+    entry_fee_usdc: Decimal
     current_stop_price: Decimal
     mark_price: Decimal
     bars_held: int
@@ -101,8 +101,8 @@ class BacktestSummary:
     """Aggregate performance, sizing, outlier, and circuit-breaker diagnostics."""
 
     strategy_name: str
-    initial_capital_usdt: Decimal
-    final_equity_usdt: Decimal
+    initial_capital_usdc: Decimal
+    final_equity_usdc: Decimal
     total_return_pct: Decimal
     cagr_pct: Decimal
     max_drawdown_pct: Decimal
@@ -110,10 +110,10 @@ class BacktestSummary:
     trade_count: int
     win_rate_pct: Decimal
     profit_factor: Decimal
-    expectancy_usdt: Decimal
-    closed_pnl_usdt: Decimal
-    top3_trades_pnl_usdt: Decimal
-    pnl_excl_top3_usdt: Decimal
+    expectancy_usdc: Decimal
+    closed_pnl_usdc: Decimal
+    top3_trades_pnl_usdc: Decimal
+    pnl_excl_top3_usdc: Decimal
     daily_halt_breaches: int
     drawdown_halt_breaches: int
     open_positions_at_end: int
@@ -524,7 +524,7 @@ def run_simulation(
     strategy: TradingStrategy,
     candles_by_symbol: dict[str, list[Candle]],
     market_rules: dict[str, MarketRules],
-    initial_capital_usdt: Decimal,
+    initial_capital_usdc: Decimal,
     start_bar_offset: int = 0,
     end_bar_offset: int | None = None,
     regime_candles_by_symbol: dict[str, list[Candle]] | None = None,
@@ -562,7 +562,7 @@ def run_simulation(
             f"Insufficient bars for {strategy.name}: start={effective_start} >= stop={stop_idx}"
         )
 
-    free_usdt = initial_capital_usdt
+    free_usdc = initial_capital_usdc
     positions: dict[str, _SimPosition] = {}
     cooldown_until: dict[str, int] = {sym: 0 for sym in watchlist}
     pending_exits: dict[str, str] = {}
@@ -573,7 +573,7 @@ def run_simulation(
     skipped_risk_cap = 0
     trades_by_symbol: dict[str, int] = {sym: 0 for sym in watchlist}
 
-    hwm = initial_capital_usdt
+    hwm = initial_capital_usdc
     max_drawdown = Decimal("0")
     fee_rate = config.backtest.taker_fee_pct
     slip_rate = config.backtest.slippage_pct
@@ -586,11 +586,11 @@ def run_simulation(
     )
 
     # Diagnostic tracking for live circuit breaker breach counts (simulation remains unhalted)
-    daily_baseline = initial_capital_usdt
+    daily_baseline = initial_capital_usdc
     last_utc_day: int | None = None
-    last_day_equity = initial_capital_usdt
+    last_day_equity = initial_capital_usdc
     first_utc_day = common_ts[effective_start] // 86_400_000
-    daily_points: list[tuple[int, Decimal]] = [(first_utc_day - 1, initial_capital_usdt)]
+    daily_points: list[tuple[int, Decimal]] = [(first_utc_day - 1, initial_capital_usdc)]
     daily_halt_breaches = 0
     drawdown_halt_breaches = 0
     in_daily_breach = False
@@ -610,9 +610,9 @@ def run_simulation(
             gross_proceeds = pos.qty * exit_fill_price
             exit_fee = gross_proceeds * fee_rate
             net_proceeds = gross_proceeds - exit_fee
-            free_usdt += net_proceeds
+            free_usdc += net_proceeds
 
-            cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+            cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdc
             net_pnl = net_proceeds - cost_basis
             ret_pct = (net_pnl / cost_basis) * Decimal("100") if cost_basis > 0 else Decimal("0")
             trades.append(
@@ -621,14 +621,14 @@ def run_simulation(
                     qty=pos.qty,
                     entry_price=pos.entry_price,
                     exit_price=exit_fill_price,
-                    net_pnl_usdt=net_pnl,
+                    net_pnl_usdc=net_pnl,
                     return_pct=ret_pct,
                     exit_reason=exit_reason,
                     bars_held=pos_step - pos.entry_bar,
                     entry_time_ms=pos.entry_time_ms,
                     exit_time_ms=ts,
-                    entry_fee_usdt=pos.entry_fee_usdt,
-                    exit_fee_usdt=exit_fee,
+                    entry_fee_usdc=pos.entry_fee_usdc,
+                    exit_fee_usdc=exit_fee,
                 )
             )
             trades_by_symbol[sym] += 1
@@ -636,7 +636,7 @@ def run_simulation(
         pending_exits.clear()
 
         # B. Execute entry candidates queued from the prior closed bar at THIS bar's open
-        open_equity = free_usdt
+        open_equity = free_usdc
         for sym, pos in positions.items():
             open_equity += pos.qty * candles_by_symbol[sym][index_by_sym[sym][ts]].open
 
@@ -654,9 +654,9 @@ def run_simulation(
 
             # Ensure deployable quote leaves room for BOTH reserve and entry taker fee
             open_count = len(positions)
-            current_open_risk_usdt = sum(
+            current_open_risk_usdc = sum(
                 (
-                    compute_open_position_risk_usdt(
+                    compute_open_position_risk_usdc(
                         qty=pos.qty,
                         mark_price=candles_by_symbol[open_sym][index_by_sym[open_sym][ts]].open,
                         stop_price=pos.stop_price,
@@ -666,20 +666,20 @@ def run_simulation(
                 Decimal("0"),
             )
             effective_free_for_sizing = adjust_free_quote_for_entry_fee(
-                free_quote_usdt=free_usdt,
-                effective_equity_usdt=open_equity,
+                free_quote_usdc=free_usdc,
+                effective_equity_usdc=open_equity,
                 fee_rate=fee_rate,
                 risk_cfg=config.risk,
             )
             sizing = calculate_position_size(
-                effective_equity_usdt=open_equity,
-                free_quote_usdt=effective_free_for_sizing,
+                effective_equity_usdc=open_equity,
+                free_quote_usdc=effective_free_for_sizing,
                 entry_price=entry_fill_price,
                 stop_price=floored_stop,
                 market_rules=rules,
                 risk_cfg=config.risk,
                 open_position_count=open_count,
-                current_open_risk_usdt=current_open_risk_usdt,
+                current_open_risk_usdc=current_open_risk_usdc,
             )
             if not sizing.approved:
                 if sizing.reason == "SKIPPED_BELOW_MIN_NOTIONAL":
@@ -693,16 +693,16 @@ def run_simulation(
             entry_notional = sizing.quantity * entry_fill_price
             entry_fee = entry_notional * fee_rate
             total_cost = entry_notional + entry_fee
-            if (free_usdt - total_cost) < Decimal("0"):
+            if (free_usdc - total_cost) < Decimal("0"):
                 skipped_reserve += 1
                 continue
 
-            free_usdt -= total_cost
+            free_usdc -= total_cost
             positions[sym] = _SimPosition(
                 symbol=sym,
                 qty=sizing.quantity,
                 entry_price=entry_fill_price,
-                entry_fee_usdt=entry_fee,
+                entry_fee_usdc=entry_fee,
                 stop_price=floored_stop,
                 entry_bar=pos_step,
                 entry_time_ms=ts,
@@ -728,9 +728,9 @@ def run_simulation(
                 gross_proceeds = pos.qty * exit_fill_price
                 exit_fee = gross_proceeds * fee_rate
                 net_proceeds = gross_proceeds - exit_fee
-                free_usdt += net_proceeds
+                free_usdc += net_proceeds
 
-                cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdt
+                cost_basis = (pos.qty * pos.entry_price) + pos.entry_fee_usdc
                 net_pnl = net_proceeds - cost_basis
                 ret_pct = (net_pnl / cost_basis) * Decimal("100") if cost_basis > 0 else Decimal("0")
                 trades.append(
@@ -739,14 +739,14 @@ def run_simulation(
                         qty=pos.qty,
                         entry_price=pos.entry_price,
                         exit_price=exit_fill_price,
-                        net_pnl_usdt=net_pnl,
+                        net_pnl_usdc=net_pnl,
                         return_pct=ret_pct,
                         exit_reason="STOP_TRIGGERED",
                         bars_held=pos_step - pos.entry_bar,
                         entry_time_ms=pos.entry_time_ms,
                         exit_time_ms=ts,
-                        entry_fee_usdt=pos.entry_fee_usdt,
-                        exit_fee_usdt=exit_fee,
+                        entry_fee_usdc=pos.entry_fee_usdc,
+                        exit_fee_usdc=exit_fee,
                     )
                 )
                 trades_by_symbol[sym] += 1
@@ -755,7 +755,7 @@ def run_simulation(
                 del positions[sym]
 
         # D. End-of-bar equity, drawdown, and live circuit-breaker diagnostics
-        equity = free_usdt
+        equity = free_usdc
         for sym, pos in positions.items():
             equity += pos.qty * candles_by_symbol[sym][index_by_sym[sym][ts]].close
 
@@ -777,9 +777,9 @@ def run_simulation(
                 max_drawdown = dd
 
         cb = evaluate_circuit_breakers(
-            equity_usdt=equity,
-            daily_baseline_usdt=daily_baseline,
-            hwm_usdt=hwm,
+            equity_usdc=equity,
+            daily_baseline_usdc=daily_baseline,
+            hwm_usdc=hwm,
             consecutive_errors=0,
             risk_cfg=config.risk,
         )
@@ -892,7 +892,7 @@ def run_simulation(
 
     # Final net-liquidation equity (deduct exit slippage and taker fee on any still-open positions)
     last_ts = common_ts[stop_idx - 1]
-    final_equity = free_usdt
+    final_equity = free_usdc
     open_positions_list: list[OpenSimulatedPosition] = []
     for sym, pos in positions.items():
         bar_idx = index_by_sym[sym][last_ts]
@@ -905,7 +905,7 @@ def run_simulation(
                 qty=pos.qty,
                 entry_time_ms=pos.entry_time_ms,
                 entry_price=pos.entry_price,
-                entry_fee_usdt=pos.entry_fee_usdt,
+                entry_fee_usdc=pos.entry_fee_usdc,
                 current_stop_price=pos.stop_price,
                 mark_price=mark_price,
                 bars_held=(stop_idx - 1) - pos.entry_bar,
@@ -913,11 +913,11 @@ def run_simulation(
         )
 
     bars_evaluated = stop_idx - effective_start
-    total_return_pct = ((final_equity - initial_capital_usdt) / initial_capital_usdt) * Decimal("100")
+    total_return_pct = ((final_equity - initial_capital_usdc) / initial_capital_usdc) * Decimal("100")
 
     years = (bars_evaluated * config.exchange.candle_interval_seconds) / (365.25 * 86_400)
     if years > 0 and final_equity > Decimal("0"):
-        cagr_float = (float(final_equity / initial_capital_usdt) ** (1.0 / years) - 1.0) * 100.0
+        cagr_float = (float(final_equity / initial_capital_usdc) ** (1.0 / years) - 1.0) * 100.0
         cagr_pct = Decimal(f"{cagr_float:.4f}")
     else:
         cagr_pct = Decimal("0")
@@ -926,21 +926,21 @@ def run_simulation(
     calmar_ratio = (cagr_pct / max_dd_pct) if max_dd_pct > Decimal("0") else Decimal("0")
 
     trade_count = len(trades)
-    wins = [t for t in trades if t.net_pnl_usdt > 0]
-    losses = [t for t in trades if t.net_pnl_usdt <= 0]
+    wins = [t for t in trades if t.net_pnl_usdc > 0]
+    losses = [t for t in trades if t.net_pnl_usdc <= 0]
     win_rate = (Decimal(len(wins)) / Decimal(trade_count) * Decimal("100")) if trade_count else Decimal("0")
-    gross_wins = sum((t.net_pnl_usdt for t in wins), Decimal("0"))
-    gross_losses = abs(sum((t.net_pnl_usdt for t in losses), Decimal("0")))
+    gross_wins = sum((t.net_pnl_usdc for t in wins), Decimal("0"))
+    gross_losses = abs(sum((t.net_pnl_usdc for t in losses), Decimal("0")))
     if gross_losses > Decimal("0"):
         profit_factor = gross_wins / gross_losses
     elif gross_wins > Decimal("0"):
         profit_factor = config.backtest.no_loss_profit_factor_cap
     else:
         profit_factor = Decimal("0")
-    closed_pnl = sum((t.net_pnl_usdt for t in trades), Decimal("0"))
+    closed_pnl = sum((t.net_pnl_usdc for t in trades), Decimal("0"))
     expectancy = (closed_pnl / Decimal(trade_count)) if trade_count else Decimal("0")
 
-    sorted_pnls = sorted((t.net_pnl_usdt for t in trades), reverse=True)
+    sorted_pnls = sorted((t.net_pnl_usdc for t in trades), reverse=True)
     top3_pnl = sum(sorted_pnls[:3], Decimal("0"))
     excl_top3 = closed_pnl - top3_pnl
 
@@ -959,8 +959,8 @@ def run_simulation(
 
     return BacktestSummary(
         strategy_name=strategy.name,
-        initial_capital_usdt=initial_capital_usdt,
-        final_equity_usdt=final_equity,
+        initial_capital_usdc=initial_capital_usdc,
+        final_equity_usdc=final_equity,
         total_return_pct=total_return_pct,
         cagr_pct=cagr_pct,
         max_drawdown_pct=max_dd_pct,
@@ -968,10 +968,10 @@ def run_simulation(
         trade_count=trade_count,
         win_rate_pct=win_rate,
         profit_factor=profit_factor,
-        expectancy_usdt=expectancy,
-        closed_pnl_usdt=closed_pnl,
-        top3_trades_pnl_usdt=top3_pnl,
-        pnl_excl_top3_usdt=excl_top3,
+        expectancy_usdc=expectancy,
+        closed_pnl_usdc=closed_pnl,
+        top3_trades_pnl_usdc=top3_pnl,
+        pnl_excl_top3_usdc=excl_top3,
         daily_halt_breaches=daily_halt_breaches,
         drawdown_halt_breaches=drawdown_halt_breaches,
         open_positions_at_end=len(positions),
@@ -997,8 +997,8 @@ def _compute_profit_factor(trades: list[SimulatedTrade] | tuple[SimulatedTrade, 
     """Compute profit factor for a sequence of closed trades."""
     if not trades:
         return Decimal("0")
-    gross_wins = sum((t.net_pnl_usdt for t in trades if t.net_pnl_usdt > 0), Decimal("0"))
-    gross_losses = abs(sum((t.net_pnl_usdt for t in trades if t.net_pnl_usdt <= 0), Decimal("0")))
+    gross_wins = sum((t.net_pnl_usdc for t in trades if t.net_pnl_usdc > 0), Decimal("0"))
+    gross_losses = abs(sum((t.net_pnl_usdc for t in trades if t.net_pnl_usdc <= 0), Decimal("0")))
     if gross_losses > Decimal("0"):
         return gross_wins / gross_losses
     if gross_wins > Decimal("0"):
@@ -1017,7 +1017,7 @@ def format_trades_report(
 ) -> str:
     """Format a Markdown report of all simulated buy/sell trades for visual inspection."""
     quote = cfg.exchange.quote_currency
-    wins_count = sum(1 for t in summary.trades if t.net_pnl_usdt > 0)
+    wins_count = sum(1 for t in summary.trades if t.net_pnl_usdc > 0)
     losses_count = summary.trade_count - wins_count
     lines: list[str] = [
         "# Backtest Buy/Sell Trade Log",
@@ -1026,8 +1026,8 @@ def format_trades_report(
         f"- **Active Strategy:** `{summary.strategy_name}`",
         f"- **Timeframe:** {format_timeframe_label(cfg)}",
         f"- **Data Window:** {start_dt} to {end_dt} ({summary.bars_evaluated} evaluated `{cfg.exchange.candle_interval}` bars)",
-        f"- **Initial Capital:** ${summary.initial_capital_usdt:.2f} {quote}",
-        f"- **Final Net-Liquidation Equity:** ${summary.final_equity_usdt:.2f} {quote} ({summary.total_return_pct:+.2f}%)",
+        f"- **Initial Capital:** ${summary.initial_capital_usdc:.2f} {quote}",
+        f"- **Final Net-Liquidation Equity:** ${summary.final_equity_usdc:.2f} {quote} ({summary.total_return_pct:+.2f}%)",
         f"- **Closed Trades:** {summary.trade_count} (Wins: {wins_count}, Losses: {losses_count}, Win Rate: {summary.win_rate_pct:.1f}%)",
         f"- **Open Positions at End:** {summary.open_positions_at_end}",
         f"- **Cost Assumptions:** Taker fee `{cfg.backtest.taker_fee_pct * 100:.2f}%` + Slippage `{cfg.backtest.slippage_pct * 100:.2f}%` per leg",
@@ -1057,12 +1057,12 @@ def format_trades_report(
                 f"| `{sym}` | 0 | 0.0% | {Decimal('0'):.{q_scale}f} | 0.00 | 0.0000 | +0.00 | +0.00% | 0.00 | 0.0 |"
             )
             continue
-        sym_wins = sum(1 for t in sym_trades if t.net_pnl_usdt > 0)
+        sym_wins = sum(1 for t in sym_trades if t.net_pnl_usdc > 0)
         sym_win_rate = (Decimal(sym_wins) / Decimal(n)) * Decimal("100")
         sym_qty = sum((t.qty for t in sym_trades), Decimal("0"))
-        sym_buy_cost = sum(((t.qty * t.entry_price) + t.entry_fee_usdt for t in sym_trades), Decimal("0"))
-        sym_fees = sum((t.entry_fee_usdt + t.exit_fee_usdt for t in sym_trades), Decimal("0"))
-        sym_pnl = sum((t.net_pnl_usdt for t in sym_trades), Decimal("0"))
+        sym_buy_cost = sum(((t.qty * t.entry_price) + t.entry_fee_usdc for t in sym_trades), Decimal("0"))
+        sym_fees = sum((t.entry_fee_usdc + t.exit_fee_usdc for t in sym_trades), Decimal("0"))
+        sym_pnl = sum((t.net_pnl_usdc for t in sym_trades), Decimal("0"))
         sym_avg_ret = sum((t.return_pct for t in sym_trades), Decimal("0")) / Decimal(n)
         sym_pf = _compute_profit_factor(sym_trades, cfg.backtest.no_loss_profit_factor_cap)
         sym_avg_bars = sum(t.bars_held for t in sym_trades) / n
@@ -1109,14 +1109,14 @@ def format_trades_report(
             rules = market_rules[trade.symbol]
             p_scale = rules.price_scale
             q_scale = rules.quantity_scale
-            buy_cost = (trade.qty * trade.entry_price) + trade.entry_fee_usdt
-            sell_proceeds = (trade.qty * trade.exit_price) - trade.exit_fee_usdt
-            total_fees = trade.entry_fee_usdt + trade.exit_fee_usdt
+            buy_cost = (trade.qty * trade.entry_price) + trade.entry_fee_usdc
+            sell_proceeds = (trade.qty * trade.exit_price) - trade.exit_fee_usdc
+            total_fees = trade.entry_fee_usdc + trade.exit_fee_usdc
             lines.append(
                 f"| {idx} | `{trade.symbol}` | {_fmt_utc(trade.entry_time_ms)} | "
                 f"{trade.entry_price:.{p_scale}f} | {trade.qty:.{q_scale}f} | {buy_cost:.2f} | "
                 f"{_fmt_utc(trade.exit_time_ms)} | {trade.exit_price:.{p_scale}f} | {sell_proceeds:.2f} | "
-                f"{total_fees:.4f} | {trade.net_pnl_usdt:+.2f} | {trade.return_pct:+.2f}% | "
+                f"{total_fees:.4f} | {trade.net_pnl_usdc:+.2f} | {trade.return_pct:+.2f}% | "
                 f"{trade.bars_held} | `{trade.exit_reason}` |"
             )
 
@@ -1138,7 +1138,7 @@ def format_trades_report(
             q_scale = rules.quantity_scale
             lines.append(
                 f"| {idx} | `{pos.symbol}` | {_fmt_utc(pos.entry_time_ms)} | "
-                f"{pos.entry_price:.{p_scale}f} | {pos.qty:.{q_scale}f} | {pos.entry_fee_usdt:.4f} | "
+                f"{pos.entry_price:.{p_scale}f} | {pos.qty:.{q_scale}f} | {pos.entry_fee_usdc:.4f} | "
                 f"{pos.current_stop_price:.{p_scale}f} | {pos.mark_price:.{p_scale}f} | {pos.bars_held} |"
             )
 
@@ -1195,7 +1195,7 @@ def evaluate_regime_breakdown(
             strategy=strategy,
             candles_by_symbol=candles_by_symbol,
             market_rules=market_rules,
-            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+            initial_capital_usdc=cfg.backtest.initial_capital_usdc,
             start_bar_offset=cursor,
             end_bar_offset=seg_end,
             regime_candles_by_symbol=regime_candles_by_symbol,
@@ -1286,7 +1286,7 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         strategy=active_strategy,
         candles_by_symbol=candles_by_symbol,
         market_rules=market_rules,
-        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        initial_capital_usdc=cfg.backtest.initial_capital_usdc,
         regime_candles_by_symbol=regime_candles_by_symbol,
         sim_context=sim_ctx,
         prepared_cache=active_prep_cache,
@@ -1337,23 +1337,23 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
     )
 
     print(
-        f"[{active_strategy.name}] NextBarOpen Capital: ${baseline.initial_capital_usdt:.2f} -> "
-        f"${baseline.final_equity_usdt:.2f} ({baseline.total_return_pct:+.2f}%, B&H {bh.basket_return_pct:+.2f}%), "
+        f"[{active_strategy.name}] NextBarOpen Capital: ${baseline.initial_capital_usdc:.2f} -> "
+        f"${baseline.final_equity_usdc:.2f} ({baseline.total_return_pct:+.2f}%, B&H {bh.basket_return_pct:+.2f}%), "
         f"MaxDD: {baseline.max_drawdown_pct:.2f}%, Sharpe: {baseline.sharpe_ratio:.2f}, "
         f"Trades: {baseline.trade_count}, PF: {baseline.profit_factor:.2f}, "
         f"p={f'{baseline.bootstrap_p_value:.4f}' if baseline.bootstrap_p_value is not None else 'N/A'}, "
-        f"ExclTop3: ${baseline.pnl_excl_top3_usdt:+.2f}, Gaps: {baseline.candle_gaps_detected}"
+        f"ExclTop3: ${baseline.pnl_excl_top3_usdc:+.2f}, Gaps: {baseline.candle_gaps_detected}"
     )
 
     p_val_str = f"{baseline.bootstrap_p_value:.4f}" if baseline.bootstrap_p_value is not None else "N/A (<2 trades)"
     lines.extend([
         "",
-        f"## 2. Baseline Backtest (${cfg.backtest.initial_capital_usdt:.2f} {cfg.exchange.quote_currency} Seed)",
+        f"## 2. Baseline Backtest (${cfg.backtest.initial_capital_usdc:.2f} {cfg.exchange.quote_currency} Seed)",
         "",
         "| Metric | Value |",
         "| --- | --- |",
-        f"| Initial Capital | ${baseline.initial_capital_usdt:.2f} |",
-        f"| Final Net-Liquidation Equity | ${baseline.final_equity_usdt:.2f} |",
+        f"| Initial Capital | ${baseline.initial_capital_usdc:.2f} |",
+        f"| Final Net-Liquidation Equity | ${baseline.final_equity_usdc:.2f} |",
         f"| Total Return | {baseline.total_return_pct:+.2f}% (vs. Equal-Weight B&H {bh.basket_return_pct:+.2f}%) |",
         f"| CAGR | {baseline.cagr_pct:+.2f}% |",
         f"| Max Drawdown | {baseline.max_drawdown_pct:.2f}% (vs. Equal-Weight B&H {bh.basket_max_drawdown_pct:.2f}%) |",
@@ -1363,8 +1363,8 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         f"| Total Closed Trades | {baseline.trade_count} (Open at end: {baseline.open_positions_at_end}) |",
         f"| Win Rate | {baseline.win_rate_pct:.1f}% |",
         f"| Profit Factor | {baseline.profit_factor:.2f} |",
-        f"| Expectancy | ${baseline.expectancy_usdt:+.2f} / trade |",
-        f"| Closed PnL / Top-3 Trades / Excl. Top-3 | ${baseline.closed_pnl_usdt:+.2f} / ${baseline.top3_trades_pnl_usdt:+.2f} / ${baseline.pnl_excl_top3_usdt:+.2f} |",
+        f"| Expectancy | ${baseline.expectancy_usdc:+.2f} / trade |",
+        f"| Closed PnL / Top-3 Trades / Excl. Top-3 | ${baseline.closed_pnl_usdc:+.2f} / ${baseline.top3_trades_pnl_usdc:+.2f} / ${baseline.pnl_excl_top3_usdc:+.2f} |",
         f"| Live Circuit-Breaker Breaches (Daily {cfg.risk.daily_loss_halt_pct * 100:.0f}% / DD {cfg.risk.max_drawdown_halt_pct * 100:.0f}%) | {baseline.daily_halt_breaches} / {baseline.drawdown_halt_breaches} |",
         f"| Trades by Symbol | {baseline.trades_by_symbol} |",
         f"| Skipped (< minAmount) | {baseline.skipped_min_notional} |",
@@ -1468,13 +1468,13 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         "| --- | --- | --- | --- | --- |",
     ])
     min_viable_canary: Decimal | None = None
-    for cap in cfg.backtest.canary_test_capitals_usdt:
+    for cap in cfg.backtest.canary_test_capitals_usdc:
         res = run_simulation(
             config=cfg,
             strategy=active_strategy,
             candles_by_symbol=candles_by_symbol,
             market_rules=market_rules,
-            initial_capital_usdt=cap,
+            initial_capital_usdc=cap,
             regime_candles_by_symbol=regime_candles_by_symbol,
             sim_context=sim_ctx,
             prepared_cache=active_prep_cache,
@@ -1494,7 +1494,7 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
     lines.append("")
     if min_viable_canary is not None:
         lines.append(
-            f"**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdt` "
+            f"**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdc` "
             f"(zero `minAmount` skips): `${min_viable_canary}`."
         )
     else:

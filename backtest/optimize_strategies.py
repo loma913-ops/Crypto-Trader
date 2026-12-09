@@ -152,7 +152,7 @@ def _optimize_single_strategy(
             strategy=cand.strategy,
             candles_by_symbol=candles_by_symbol,
             market_rules=market_rules,
-            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+            initial_capital_usdc=cfg.backtest.initial_capital_usdc,
             start_bar_offset=aligned_start,
             end_bar_offset=split_bar,
             regime_candles_by_symbol=regime_candles_by_symbol,
@@ -178,7 +178,7 @@ def _optimize_single_strategy(
         strategy=base_strat,
         candles_by_symbol=candles_by_symbol,
         market_rules=market_rules,
-        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        initial_capital_usdc=cfg.backtest.initial_capital_usdc,
         start_bar_offset=aligned_start,
         end_bar_offset=split_bar,
         regime_candles_by_symbol=regime_candles_by_symbol,
@@ -190,7 +190,7 @@ def _optimize_single_strategy(
         strategy=base_strat,
         candles_by_symbol=candles_by_symbol,
         market_rules=market_rules,
-        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        initial_capital_usdc=cfg.backtest.initial_capital_usdc,
         start_bar_offset=split_bar,
         end_bar_offset=total_bars,
         regime_candles_by_symbol=regime_candles_by_symbol,
@@ -206,7 +206,7 @@ def _optimize_single_strategy(
             strategy=ev.candidate.strategy,
             candles_by_symbol=candles_by_symbol,
             market_rules=market_rules,
-            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+            initial_capital_usdc=cfg.backtest.initial_capital_usdc,
             start_bar_offset=split_bar,
             end_bar_offset=total_bars,
             regime_candles_by_symbol=regime_candles_by_symbol,
@@ -234,7 +234,7 @@ def _optimize_single_strategy(
         f"{base_hold.total_return_pct:+.2f}% (DD {base_hold.max_drawdown_pct:.1f}%) | "
         f"`{b_ev.candidate.label}` | "
         f"{b_tr.total_return_pct:+.2f}% / {b_tr.max_drawdown_pct:.1f}% / {b_tr.profit_factor:.2f} | "
-        f"{b_ho.total_return_pct:+.2f}% / {b_ho.max_drawdown_pct:.1f}% / {b_ho.profit_factor:.2f} / {b_ho.sharpe_ratio:.2f} / {b_ho_p} / ${b_ho.pnl_excl_top3_usdt:+.2f} | "
+        f"{b_ho.total_return_pct:+.2f}% / {b_ho.max_drawdown_pct:.1f}% / {b_ho.profit_factor:.2f} / {b_ho.sharpe_ratio:.2f} / {b_ho_p} / ${b_ho.pnl_excl_top3_usdc:+.2f} | "
         f"**{best.verdict}** |"
     )
 
@@ -246,7 +246,7 @@ def _optimize_single_strategy(
         "| Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Sharpe, p-val, Trades, ExclTop3) | Verdict |",
         "| --- | --- | --- | --- | --- | --- |",
         f"| *Current Config* | N/A | N/A | {base_train.total_return_pct:+.2f}% ({base_train.max_drawdown_pct:.1f}%, PF {base_train.profit_factor:.2f}, {base_train.trade_count}t) | "
-        f"{base_hold.total_return_pct:+.2f}% ({base_hold.max_drawdown_pct:.1f}%, PF {base_hold.profit_factor:.2f}, S {base_hold.sharpe_ratio:.2f}, p={base_ho_p}, {base_hold.trade_count}t, ${base_hold.pnl_excl_top3_usdt:+.2f}) | BASELINE |",
+        f"{base_hold.total_return_pct:+.2f}% ({base_hold.max_drawdown_pct:.1f}%, PF {base_hold.profit_factor:.2f}, S {base_hold.sharpe_ratio:.2f}, p={base_ho_p}, {base_hold.trade_count}t, ${base_hold.pnl_excl_top3_usdc:+.2f}) | BASELINE |",
     ]
     for item in validated_top:
         ev = item.evaluated
@@ -263,7 +263,7 @@ def _optimize_single_strategy(
         detailed_lines.append(
             f"| `{ev.candidate.label}` | {ev.plateau_score:.2f} | {ev.neighbor_profitable_ratio * 100:.0f}% ({ev.neighbor_count}) | "
             f"{tr.total_return_pct:+.2f}% ({tr.max_drawdown_pct:.1f}%, PF {tr.profit_factor:.2f}, {tr.trade_count}t) | "
-            f"{ho.total_return_pct:+.2f}% ({ho.max_drawdown_pct:.1f}%, PF {ho.profit_factor:.2f}, S {ho.sharpe_ratio:.2f}, p={ho_p}, {ho.trade_count}t, ${ho.pnl_excl_top3_usdt:+.2f}) | "
+            f"{ho.total_return_pct:+.2f}% ({ho.max_drawdown_pct:.1f}%, PF {ho.profit_factor:.2f}, S {ho.sharpe_ratio:.2f}, p={ho_p}, {ho.trade_count}t, ${ho.pnl_excl_top3_usdc:+.2f}) | "
             f"{status_note} |"
         )
 

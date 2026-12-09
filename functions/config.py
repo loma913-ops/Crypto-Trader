@@ -268,7 +268,7 @@ class ResearchHistoryConfig:
 class BacktestConfig:
     """Local historical backtest, walk-forward, and feasibility settings."""
 
-    initial_capital_usdt: Decimal
+    initial_capital_usdc: Decimal
     taker_fee_pct: Decimal
     slippage_pct: Decimal
     history_days: int
@@ -285,7 +285,7 @@ class BacktestConfig:
     sensitivity_exit_lookbacks: tuple[int, ...]
     sensitivity_atr_multipliers: tuple[Decimal, ...]
     sensitivity_cooldown_bars: tuple[int, ...]
-    canary_test_capitals_usdt: tuple[Decimal, ...]
+    canary_test_capitals_usdc: tuple[Decimal, ...]
     no_loss_profit_factor_cap: Decimal
     sensitivity_top_n: int
     min_viable_canary_trades: int
@@ -459,7 +459,7 @@ class FirebaseConfig:
 class PaperConfig:
     """Shadow-mode PaperAdapter simulation capital and execution assumptions."""
 
-    initial_capital_usdt: Decimal
+    initial_capital_usdc: Decimal
     taker_fee_pct: Decimal
     slippage_pct: Decimal
 
@@ -1228,7 +1228,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     )
 
     paper = PaperConfig(
-        initial_capital_usdt=_req_decimal(paper_tbl, "paper", "initial_capital_usdt", gt=Decimal("0")),
+        initial_capital_usdc=_req_decimal(paper_tbl, "paper", "initial_capital_usdc", gt=Decimal("0")),
         taker_fee_pct=_req_decimal(paper_tbl, "paper", "taker_fee_pct", ge=Decimal("0"), lt=Decimal("0.1")),
         slippage_pct=_req_decimal(paper_tbl, "paper", "slippage_pct", ge=Decimal("0"), lt=Decimal("0.1")),
     )
@@ -1432,7 +1432,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     )
 
     backtest = BacktestConfig(
-        initial_capital_usdt=_req_decimal(bt_tbl, "backtest", "initial_capital_usdt", gt=Decimal("0")),
+        initial_capital_usdc=_req_decimal(bt_tbl, "backtest", "initial_capital_usdc", gt=Decimal("0")),
         taker_fee_pct=_req_decimal(bt_tbl, "backtest", "taker_fee_pct", ge=Decimal("0"), lt=Decimal("0.1")),
         slippage_pct=_req_decimal(bt_tbl, "backtest", "slippage_pct", ge=Decimal("0"), lt=Decimal("0.1")),
         history_days=_req_int(bt_tbl, "backtest", "history_days", min_val=30),
@@ -1449,7 +1449,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         sensitivity_exit_lookbacks=_req_int_list(bt_tbl, "backtest", "sensitivity_exit_lookbacks", min_val=2),
         sensitivity_atr_multipliers=_req_decimal_list(bt_tbl, "backtest", "sensitivity_atr_multipliers", gt=Decimal("0")),
         sensitivity_cooldown_bars=_req_int_list(bt_tbl, "backtest", "sensitivity_cooldown_bars", min_val=0),
-        canary_test_capitals_usdt=_req_decimal_list(bt_tbl, "backtest", "canary_test_capitals_usdt", gt=Decimal("0")),
+        canary_test_capitals_usdc=_req_decimal_list(bt_tbl, "backtest", "canary_test_capitals_usdc", gt=Decimal("0")),
         no_loss_profit_factor_cap=_req_decimal(
             bt_tbl, "backtest", "no_loss_profit_factor_cap", gt=Decimal("0")
         ),

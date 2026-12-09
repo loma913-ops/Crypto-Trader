@@ -22,7 +22,7 @@ def test_store_fails_closed_when_unbootstrapped() -> None:
     db = FakeFirestoreClient()
     store = FirestoreStore(db)
     with pytest.raises(MissingStateError, match="bootstrap_firestore.py"):
-        store.load_cycle_snapshot(("BTC_USDT",))
+        store.load_cycle_snapshot(("BTC_USDC",))
 
 
 def test_store_locks_revisions_cashflows_and_events() -> None:
@@ -31,14 +31,14 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
     store = FirestoreStore(db, now_fn=lambda: clock[0])
 
     store.bootstrap_initial_state(
-        symbols=("BTC_USDT", "ETH_USDT"),
-        quote_currency="USDT",
-        initial_capital_usdt=Decimal("400.00"),
+        symbols=("BTC_USDC", "ETH_USDC"),
+        quote_currency="USDC",
+        initial_capital_usdc=Decimal("400.00"),
     )
 
-    snap = store.load_cycle_snapshot(("BTC_USDT", "ETH_USDT"))
+    snap = store.load_cycle_snapshot(("BTC_USDC", "ETH_USDC"))
     assert snap.runtime.mode == "SHADOW"
-    assert snap.portfolio.equity_usdt == Decimal("400.00")
+    assert snap.portfolio.equity_usdc == Decimal("400.00")
     assert isinstance(snap.portfolio.daily_baseline_at, datetime)
 
     rt_only, pf_only = store.load_runtime_and_portfolio()
@@ -62,15 +62,15 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
         store.update_runtime_config(1, paused=False)
 
     # Position + append-only event separation.
-    pos_btc = snap.positions["BTC_USDT"]
+    pos_btc = snap.positions["BTC_USDC"]
     new_pos = store.upsert_position_and_event(
-        "BTC_USDT",
+        "BTC_USDC",
         pos_btc.revision,
         status="OPEN",
         strategy_name="supertrend_rsi",
         qty=Decimal("0.001"),
         entry_price=Decimal("100000"),
-        entry_fee_usdt=Decimal("0.2"),
+        entry_fee_usdc=Decimal("0.2"),
         entry_at=clock[0],
         smart_order_id="stp_1",
         stop_price=Decimal("94000"),
@@ -83,17 +83,17 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
             exit_reason="",
             qty=Decimal("0.001"),
             price=Decimal("100000"),
-            fee_usdt=Decimal("0.2"),
-            realized_pnl_usdt=Decimal("0"),
+            fee_usdc=Decimal("0.2"),
+            realized_pnl_usdc=Decimal("0"),
             smart_order_id="stp_1",
             client_order_id="cid_1",
         ),
     )
     assert new_pos.status == "OPEN"
-    assert "positions/BTC_USDT/events/ev_1" in db._docs
+    assert "positions/BTC_USDC/events/ev_1" in db._docs
 
     # Idempotent cashflow deduplication.
-    cf = CashflowDoc("tx_1", "DEPOSIT", "USDT", Decimal("50"), Decimal("50"), clock[0])
+    cf = CashflowDoc("tx_1", "DEPOSIT", "USDC", Decimal("50"), Decimal("50"), clock[0])
     assert store.record_cashflow_if_new(cf) is True
     assert store.record_cashflow_if_new(cf) is False
 
@@ -102,7 +102,7 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
         LlmDecisionDoc(
             decision_id="d1",
             strategy_name="supertrend_rsi",
-            symbol="BTC_USDT",
+            symbol="BTC_USDC",
             model_id="gemini-3.8-flash",
             prompt_hash="h1",
             feed_status="ok=4,failed=0",
@@ -127,7 +127,7 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
             cycle_id="cyc_1",
             strategy_name="supertrend_rsi",
             candle_close_at=clock[0],
-            equity_usdt=Decimal("400.00"),
+            equity_usdc=Decimal("400.00"),
             signals=[],
             actions=[],
             errors=["minor warn"],
@@ -140,7 +140,7 @@ def test_store_locks_revisions_cashflows_and_events() -> None:
             cycle_id="cyc_2",
             strategy_name="supertrend_rsi",
             candle_close_at=clock[0],
-            equity_usdt=Decimal("405.00"),
+            equity_usdc=Decimal("405.00"),
             signals=[{"type": "ENTRY"}],
             actions=[{"action": "ENTRY_OPENED"}],
             errors=[],
@@ -178,10 +178,10 @@ def test_store_rejects_corrupted_documents_missing_required_fields() -> None:
     )
     db.collection("state").document("portfolio").set(
         {
-            "equity_usdt": "400",
-            "free_usdt": "400",
-            "hwm_usdt": "400",
-            "daily_baseline_usdt": "400",
+            "equity_usdc": "400",
+            "free_usdc": "400",
+            "hwm_usdc": "400",
+            "daily_baseline_usdc": "400",
             "daily_baseline_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
             "last_wallet_sync_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
             "consecutive_errors": 0,
@@ -191,13 +191,13 @@ def test_store_rejects_corrupted_documents_missing_required_fields() -> None:
     with pytest.raises(StoreError, match="pending_confirm_action"):
         store.load_runtime_and_portfolio()
 
-    db.collection("positions").document("BTC_USDT").set({"status": "FLAT", "revision": 1})
+    db.collection("positions").document("BTC_USDC").set({"status": "FLAT", "revision": 1})
     db.collection("state").document("portfolio").set(
         {
-            "equity_usdt": "400",
-            "free_usdt": "400",
-            "hwm_usdt": "400",
-            "daily_baseline_usdt": "400",
+            "equity_usdc": "400",
+            "free_usdc": "400",
+            "hwm_usdc": "400",
+            "daily_baseline_usdc": "400",
             "daily_baseline_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
             "last_wallet_sync_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
             "consecutive_errors": 0,
@@ -208,4 +208,4 @@ def test_store_rejects_corrupted_documents_missing_required_fields() -> None:
         }
     )
     with pytest.raises(StoreError, match="strategy_name"):
-        store.load_cycle_snapshot(("BTC_USDT",))
+        store.load_cycle_snapshot(("BTC_USDC",))

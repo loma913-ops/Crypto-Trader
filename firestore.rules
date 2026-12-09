@@ -18,21 +18,21 @@
 // Assumed Data Model (Managed Exclusively by Firebase Admin SDK)
 // =============================================================================
 //
-// Note: Exact-Decimal monetary and quantity fields (e.g., equity_usdt, qty,
-//       stop_price, fee_usdt, entry_fee_usdt, amount) are persisted as Decimal
+// Note: Exact-Decimal monetary and quantity fields (e.g., equity_usdc, qty,
+//       stop_price, fee_usdc, entry_fee_usdc, amount) are persisted as Decimal
 //       strings in Firestore by FirestoreStore.
 //
 // Document: config/runtime
 //   Mutable operational control document only (static params in agent_config.toml).
 //   Fields: mode (string: SHADOW | CANARY | LIVE), paused (bool), halted (bool),
 //           halt_reason (string), halt_type (string: NONE | FINANCIAL | OPERATIONAL),
-//           max_capital_override_usdt (decimal string/null), revision (int),
+//           max_capital_override_usdc (decimal string/null), revision (int),
 //           updatedAt (timestamp)
 //
 // Document: state/portfolio
 //   Live accounting, cashflow-adjusted HWM, and two-step Telegram confirmation state.
-//   Fields: equity_usdt (decimal string), free_usdt (decimal string),
-//           hwm_usdt (decimal string), daily_baseline_usdt (decimal string),
+//   Fields: equity_usdc (decimal string), free_usdc (decimal string),
+//           hwm_usdc (decimal string), daily_baseline_usdc (decimal string),
 //           daily_baseline_at (timestamp), last_wallet_sync_at (timestamp),
 //           consecutive_errors (int),
 //           pending_confirm_action (string: FLATTEN | RESUME_REANCHOR | NONE),
@@ -51,7 +51,7 @@
 //   Flat, bounded current position state per watchlist symbol.
 //   Fields: status (string: OPEN | FLAT), strategy_name (string),
 //           qty (decimal string), entry_price (decimal string),
-//           entry_fee_usdt (decimal string), entry_at (timestamp/null),
+//           entry_fee_usdc (decimal string), entry_at (timestamp/null),
 //           smart_order_id (string/null), stop_price (decimal string),
 //           initial_stop_price (decimal string),
 //           cooldown_until_candle_at (timestamp/null), revision (int),
@@ -63,14 +63,14 @@
 //           EXIT_STOP_TRIGGERED | EXIT_FLATTEN | PARTIAL_FILL_DUST),
 //           strategy_name (string), exit_reason (string),
 //           qty (decimal string), price (decimal string),
-//           fee_usdt (decimal string), realized_pnl_usdt (decimal string),
+//           fee_usdc (decimal string), realized_pnl_usdc (decimal string),
 //           smart_order_id (string), client_order_id (string),
 //           createdAt (timestamp)
 //
 // Collection: cycles/{cycle_id}
 //   Audit log of every scheduled strategy evaluation cycle.
 //   Fields: strategy_name (string), candle_close_at (timestamp),
-//           equity_usdt (decimal string), signals (list), actions (list),
+//           equity_usdc (decimal string), signals (list), actions (list),
 //           errors (list), duration_ms (int), createdAt (timestamp)
 //
 // Collection: llm_decisions/{decision_id}
@@ -84,7 +84,7 @@
 // Collection: cashflows/{tx_id}
 //   Idempotent ledger preventing duplicate HWM adjustments from wallet activity.
 //   Fields: type (string: DEPOSIT | WITHDRAWAL), asset (string),
-//           amount (decimal string), usdt_value (decimal string),
+//           amount (decimal string), usdc_value (decimal string),
 //           exchange_completed_at (timestamp), processedAt (timestamp)
 //
 // Document: paper_state/account

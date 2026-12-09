@@ -149,7 +149,7 @@ exchange_secret_name = "EXCHANGE_SECRETS"
 ops_secret_name = "OPS_SECRETS"
 
 [paper]
-initial_capital_usdt = "400.00"
+initial_capital_usdc = "400.00"
 taker_fee_pct = "0.008"
 slippage_pct = "0.002"
 
@@ -223,7 +223,7 @@ llm_stats_sample_limit = 50
 health_cycle_max_age_multiplier = 2.0
 
 [backtest]
-initial_capital_usdt = "400.00"
+initial_capital_usdc = "400.00"
 taker_fee_pct = "0.008"
 slippage_pct = "0.002"
 history_days = 820
@@ -237,7 +237,7 @@ sensitivity_entry_lookbacks = [15, 20, 30]
 sensitivity_exit_lookbacks = [8, 10, 15]
 sensitivity_atr_multipliers = ["2.0", "2.5", "3.0"]
 sensitivity_cooldown_bars = [0, 3, 6]
-canary_test_capitals_usdt = ["50", "100", "150", "200", "300", "400", "500", "1000", "2500", "5000"]
+canary_test_capitals_usdc = ["50", "100", "150", "200", "300", "400", "500", "1000", "2500", "5000"]
 no_loss_profit_factor_cap = "999.99"
 sensitivity_top_n = 5
 min_viable_canary_trades = 5

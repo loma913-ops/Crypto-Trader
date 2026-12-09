@@ -44,7 +44,7 @@ def _donchian_strategy() -> DonchianEmaStrategy:
             stop_ratchet_min_ticks=2,
             reentry_cooldown_bars=2,
             leader_regime_enabled=False,
-            leader_regime_symbol="BTC_USDT",
+            leader_regime_symbol="BTC_USDC",
         ),
     )
 
@@ -98,7 +98,7 @@ def test_donchian_entry_respects_cooldown_and_breakout() -> None:
     prepared = strat.prepare(candles)
 
     blocked = strat.evaluate_entry(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=candles,
         bar_index=3,
         prepared=prepared,
@@ -108,7 +108,7 @@ def test_donchian_entry_respects_cooldown_and_breakout() -> None:
     assert blocked is None
 
     cand = strat.evaluate_entry(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         candles=candles,
         bar_index=3,
         prepared=prepared,
@@ -132,7 +132,7 @@ def test_donchian_open_position_ratchet_and_exit() -> None:
     prepared = strat.prepare(candles)
 
     ratchet = strat.evaluate_open(
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         candles=candles,
         bar_index=2,
         prepared=prepared,
@@ -143,7 +143,7 @@ def test_donchian_open_position_ratchet_and_exit() -> None:
     assert ratchet.new_stop_price > Decimal("90")
 
     exit_sig = strat.evaluate_open(
-        symbol="ETH_USDT",
+        symbol="ETH_USDC",
         candles=candles,
         bar_index=3,
         prepared=prepared,
@@ -156,7 +156,7 @@ def test_donchian_open_position_ratchet_and_exit() -> None:
 
 def test_rank_entry_candidates_score_and_tiebreak() -> None:
     c1 = EntryCandidate(
-        symbol="LINK_USDT",
+        symbol="LINK_USDC",
         strategy_name="donchian_ema",
         close=Decimal("20"),
         atr_value=Decimal("1"),
@@ -164,7 +164,7 @@ def test_rank_entry_candidates_score_and_tiebreak() -> None:
         initial_stop_price=Decimal("17"),
     )
     c2 = EntryCandidate(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         strategy_name="donchian_ema",
         close=Decimal("100"),
         atr_value=Decimal("1"),
@@ -172,7 +172,7 @@ def test_rank_entry_candidates_score_and_tiebreak() -> None:
         initial_stop_price=Decimal("97"),
     )
     c3 = EntryCandidate(
-        symbol="SOL_USDT",
+        symbol="SOL_USDC",
         strategy_name="donchian_ema",
         close=Decimal("50"),
         atr_value=Decimal("1"),
@@ -181,14 +181,14 @@ def test_rank_entry_candidates_score_and_tiebreak() -> None:
     )
     ranked = rank_entry_candidates(
         [c1, c2, c3],
-        ["BTC_USDT", "ETH_USDT", "SOL_USDT", "LINK_USDT"],
+        ["BTC_USDC", "ETH_USDC", "SOL_USDC", "LINK_USDC"],
     )
-    assert [c.symbol for c in ranked] == ["SOL_USDT", "BTC_USDT", "LINK_USDT"]
+    assert [c.symbol for c in ranked] == ["SOL_USDC", "BTC_USDC", "LINK_USDC"]
 
 
 def test_strategy_facade_exports_and_market_rules_lot_size() -> None:
     for symbol_name in strategy_facade.__all__:
         assert hasattr(strategy_facade, symbol_name)
-    rules = MarketRules("BTC_USDT", "BTC", "USDT", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL")
+    rules = MarketRules("BTC_USDC", "BTC", "USDC", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL")
     assert rules.tick_size == Decimal("0.01")
     assert rules.lot_size == Decimal("0.000001")

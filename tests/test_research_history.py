@@ -77,7 +77,7 @@ def test_parse_binance_kline_and_paginated_fetch_with_429_retry() -> None:
         client=client,
         limiter=limiter,
         base_url="https://data-api.binance.vision",
-        remote_symbol="BTCUSDT",
+        remote_symbol="BTCUSDC",
         interval="HOUR_1",
         interval_seconds=3600,
         candles_per_page=2,

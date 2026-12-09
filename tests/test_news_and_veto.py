@@ -185,7 +185,7 @@ class _FakeGenAiClient:
 
 
 def test_veto_gate_fails_closed_on_total_news_outage_and_llm_errors() -> None:
-    rules = MarketRules("BTC_USDT", "BTC", "USDT", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL")
+    rules = MarketRules("BTC_USDC", "BTC", "USDC", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL")
     health = CurrencyHealth("BTC", True, True, True, "NORMAL")
 
     fake_client = _FakeGenAiClient(lambda *a: _FakeGenAiResponse('{"decision":"APPROVE"}'))
@@ -195,8 +195,8 @@ def test_veto_gate_fails_closed_on_total_news_outage_and_llm_errors() -> None:
     outage = NewsFetchResult((), (), {"FeedA": "503", "FeedB": "503"}, all_feeds_failed=True)
     res_outage = gate.evaluate(
         candidate=_candidate(),
-        notional_usdt=Decimal("100"),
-        risk_usdt=Decimal("4"),
+        notional_usdc=Decimal("100"),
+        risk_usdc=Decimal("4"),
         portfolio_deployed_pct=Decimal("25"),
         open_position_count=0,
         market_rules=rules,
@@ -217,8 +217,8 @@ def test_veto_gate_fails_closed_on_total_news_outage_and_llm_errors() -> None:
     )
     res_bad_json = gate.evaluate(
         candidate=_candidate(),
-        notional_usdt=Decimal("100"),
-        risk_usdt=Decimal("4"),
+        notional_usdc=Decimal("100"),
+        risk_usdc=Decimal("4"),
         portfolio_deployed_pct=Decimal("25"),
         open_position_count=0,
         market_rules=rules,
@@ -239,8 +239,8 @@ def test_veto_gate_fails_closed_on_total_news_outage_and_llm_errors() -> None:
     approve_gate = LlmVetoGate(_llm_cfg(), api_key="k", genai_client=approve_client)
     res_ok = approve_gate.evaluate(
         candidate=_candidate(),
-        notional_usdt=Decimal("100"),
-        risk_usdt=Decimal("4"),
+        notional_usdc=Decimal("100"),
+        risk_usdc=Decimal("4"),
         portfolio_deployed_pct=Decimal("25"),
         open_position_count=0,
         market_rules=rules,

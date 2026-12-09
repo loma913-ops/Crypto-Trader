@@ -103,7 +103,7 @@ def _setup_handler(
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
         quote_currency="USDC",
-        initial_capital_usdt=Decimal("400.00"),
+        initial_capital_usdc=Decimal("400.00"),
     )
     ops_secrets = OpsSecrets(
         telegram_bot_token="bot_tok",
@@ -181,7 +181,7 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
         strategy_name="supertrend_rsi",
         qty=Decimal("0.001"),
         entry_price=Decimal("100000"),
-        entry_fee_usdt=Decimal("0.2"),
+        entry_fee_usdc=Decimal("0.2"),
         entry_at=clock[0],
         smart_order_id="stp_1",
         stop_price=Decimal("94000"),
@@ -279,7 +279,7 @@ def test_telegram_health_command_healthy_degraded_unhealthy_and_readonly() -> No
             cycle_id="cyc_1001",
             strategy_name="supertrend_rsi",
             candle_close_at=clock_cycle,
-            equity_usdt=Decimal("400.00"),
+            equity_usdc=Decimal("400.00"),
             signals=[],
             actions=[],
             errors=[],

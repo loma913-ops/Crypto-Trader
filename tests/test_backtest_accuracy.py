@@ -182,17 +182,17 @@ def test_next_bar_open_fill_and_same_bar_whipsaw_stop() -> None:
         strategy=strat,
         candles_by_symbol=candles,
         market_rules=rules,
-        initial_capital_usdt=Decimal("400"),
+        initial_capital_usdc=Decimal("400"),
     )
     assert res.trade_count == 1
-    assert res.closed_pnl_usdt < Decimal("0")
+    assert res.closed_pnl_usdc < Decimal("0")
     assert res.open_positions_at_end == 0
     assert len(res.trades) == 1
     assert res.trades[0].entry_time_ms == 2 * 3_600_000
     assert res.trades[0].exit_time_ms == 2 * 3_600_000
     assert res.trades[0].exit_reason == "STOP_TRIGGERED"
-    assert res.trades[0].entry_fee_usdt > Decimal("0")
-    assert res.trades[0].exit_fee_usdt > Decimal("0")
+    assert res.trades[0].entry_fee_usdc > Decimal("0")
+    assert res.trades[0].exit_fee_usdc > Decimal("0")
 
 
 def test_end_of_window_deducts_liquidation_fee_and_slippage() -> None:
@@ -230,27 +230,27 @@ def test_end_of_window_deducts_liquidation_fee_and_slippage() -> None:
         strategy=strat,
         candles_by_symbol=candles,
         market_rules=rules,
-        initial_capital_usdt=Decimal("400"),
+        initial_capital_usdc=Decimal("400"),
     )
     assert res.open_positions_at_end == 1
     assert len(res.open_positions) == 1
     assert res.open_positions[0].entry_time_ms == 2 * 3_600_000
     # Round-trip 1% fee + 1% slip each way (~4% on deployed capital) -> strictly below 400
-    assert res.final_equity_usdt < Decimal("399")
+    assert res.final_equity_usdc < Decimal("399")
 
 
 def test_zero_trade_simulation_returns_zero_profit_factor() -> None:
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
     )
     rules = {
-        "BTC_USDT": MarketRules(
-            symbol="BTC_USDT",
+        "BTC_USDC": MarketRules(
+            symbol="BTC_USDC",
             base_asset="BTC",
-            quote_asset="USDT",
+            quote_asset="USDC",
             price_scale=2,
             quantity_scale=4,
             min_amount=Decimal("1"),
@@ -258,14 +258,14 @@ def test_zero_trade_simulation_returns_zero_profit_factor() -> None:
             state="NORMAL",
         )
     }
-    candles = {"BTC_USDT": [_c(i, "100", "100", "100", "100") for i in range(4)]}
+    candles = {"BTC_USDC": [_c(i, "100", "100", "100", "100") for i in range(4)]}
     strat = _OneShotStrategy(cfg.strategy.common, stop_price=Decimal("200"))  # invalid stop -> 0 trades
     res = run_simulation(
         config=cfg,
         strategy=strat,
         candles_by_symbol=candles,
         market_rules=rules,
-        initial_capital_usdt=Decimal("400"),
+        initial_capital_usdc=Decimal("400"),
     )
     assert res.trade_count == 0
     assert res.profit_factor == Decimal("0")
@@ -310,7 +310,7 @@ def test_format_trades_report_includes_closed_and_open_trades(tmp_path: Path) ->
         strategy=strat,
         candles_by_symbol=candles,
         market_rules=rules,
-        initial_capital_usdt=Decimal("400"),
+        initial_capital_usdc=Decimal("400"),
     )
     md = format_trades_report(
         cfg=cfg,
@@ -351,18 +351,18 @@ def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
     # Bootstrap p-value
     def _trade(ret_pct: str) -> SimulatedTrade:
         return SimulatedTrade(
-            symbol="BTC_USDT",
+            symbol="BTC_USDC",
             qty=Decimal("1"),
             entry_price=Decimal("100"),
             exit_price=Decimal("105"),
-            net_pnl_usdt=Decimal(ret_pct),
+            net_pnl_usdc=Decimal(ret_pct),
             return_pct=Decimal(ret_pct),
             exit_reason="TEST",
             bars_held=1,
             entry_time_ms=0,
             exit_time_ms=3600_000,
-            entry_fee_usdt=Decimal("0"),
-            exit_fee_usdt=Decimal("0"),
+            entry_fee_usdc=Decimal("0"),
+            exit_fee_usdc=Decimal("0"),
         )
 
     assert compute_trade_bootstrap_p_value([_trade("5")], 200, 42) is None
@@ -383,7 +383,7 @@ def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
     # Regime breakdown classifies BULL (> +20%) and BEAR (< -20%) segments cleanly
     cfg_seg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",), candle_interval="DAY_1", candle_interval_seconds=86400),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",), candle_interval="DAY_1", candle_interval_seconds=86400),
         strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
         backtest=replace(
             cfg.backtest,
@@ -391,10 +391,10 @@ def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
         ),
     )
     rules = {
-        "BTC_USDT": MarketRules(
-            symbol="BTC_USDT",
+        "BTC_USDC": MarketRules(
+            symbol="BTC_USDC",
             base_asset="BTC",
-            quote_asset="USDT",
+            quote_asset="USDC",
             price_scale=2,
             quantity_scale=4,
             min_amount=Decimal("1"),
@@ -426,7 +426,7 @@ def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
     segs, aggs = evaluate_regime_breakdown(
         cfg=cfg_seg,
         strategy=strat,
-        candles_by_symbol={"BTC_USDT": day_candles},
+        candles_by_symbol={"BTC_USDC": day_candles},
         market_rules=rules,
         common_ts=[c.open_time_ms for c in day_candles],
         aligned_start_bar=1,
@@ -435,27 +435,27 @@ def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
     assert {a.regime for a in aggs} == {"BULL", "BEAR"}
 
     # Cached SimulationContext + PreparedStrategyCache matches uncached run_simulation bit-for-bit
-    sim_ctx = build_simulation_context(config=cfg_seg, candles_by_symbol={"BTC_USDT": day_candles})
+    sim_ctx = build_simulation_context(config=cfg_seg, candles_by_symbol={"BTC_USDC": day_candles})
     prep_cache = prepare_strategy_cache(
         config=cfg_seg,
         strategy=strat,
-        candles_by_symbol={"BTC_USDT": day_candles},
+        candles_by_symbol={"BTC_USDC": day_candles},
         regime_candles_by_symbol=None,
         sim_context=sim_ctx,
     )
     uncached = run_simulation(
         config=cfg_seg,
         strategy=strat,
-        candles_by_symbol={"BTC_USDT": day_candles},
+        candles_by_symbol={"BTC_USDC": day_candles},
         market_rules=rules,
-        initial_capital_usdt=cfg_seg.backtest.initial_capital_usdt,
+        initial_capital_usdc=cfg_seg.backtest.initial_capital_usdc,
     )
     cached = run_simulation(
         config=cfg_seg,
         strategy=strat,
-        candles_by_symbol={"BTC_USDT": day_candles},
+        candles_by_symbol={"BTC_USDC": day_candles},
         market_rules=rules,
-        initial_capital_usdt=cfg_seg.backtest.initial_capital_usdt,
+        initial_capital_usdc=cfg_seg.backtest.initial_capital_usdc,
         sim_context=sim_ctx,
         prepared_cache=prep_cache,
     )

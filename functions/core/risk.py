@@ -16,8 +16,8 @@ class PositionSizingResult:
     approved: bool
     reason: str
     quantity: Decimal
-    notional_usdt: Decimal
-    risk_usdt: Decimal
+    notional_usdc: Decimal
+    risk_usdc: Decimal
 
 
 @dataclass(frozen=True)
@@ -41,20 +41,20 @@ def floor_to_scale(value: Decimal, scale: int) -> Decimal:
 
 def adjust_free_quote_for_entry_fee(
     *,
-    free_quote_usdt: Decimal,
-    effective_equity_usdt: Decimal,
+    free_quote_usdc: Decimal,
+    effective_equity_usdc: Decimal,
     fee_rate: Decimal,
     risk_cfg: RiskConfig,
 ) -> Decimal:
     """Deduct estimated entry taker fee from deployable quote above the configured reserve."""
-    min_reserve_usdt = effective_equity_usdt * risk_cfg.min_quote_reserve_pct
-    return free_quote_usdt - (
-        max(Decimal("0"), free_quote_usdt - min_reserve_usdt)
+    min_reserve_usdc = effective_equity_usdc * risk_cfg.min_quote_reserve_pct
+    return free_quote_usdc - (
+        max(Decimal("0"), free_quote_usdc - min_reserve_usdc)
         * (fee_rate / (Decimal("1") + fee_rate))
     )
 
 
-def compute_open_position_risk_usdt(
+def compute_open_position_risk_usdc(
     *,
     qty: Decimal,
     mark_price: Decimal,
@@ -68,14 +68,14 @@ def compute_open_position_risk_usdt(
 
 def calculate_position_size(
     *,
-    effective_equity_usdt: Decimal,
-    free_quote_usdt: Decimal,
+    effective_equity_usdc: Decimal,
+    free_quote_usdc: Decimal,
     entry_price: Decimal,
     stop_price: Decimal,
     market_rules: MarketRules,
     risk_cfg: RiskConfig,
     open_position_count: int = 0,
-    current_open_risk_usdt: Decimal = Decimal("0"),
+    current_open_risk_usdc: Decimal = Decimal("0"),
 ) -> PositionSizingResult:
     """Compute risk- and cap-constrained spot quantity in pure Decimal."""
     stop_distance = entry_price - stop_price
@@ -84,17 +84,17 @@ def calculate_position_size(
             approved=False,
             reason="INVALID_STOP_DISTANCE",
             quantity=Decimal("0"),
-            notional_usdt=Decimal("0"),
-            risk_usdt=Decimal("0"),
+            notional_usdc=Decimal("0"),
+            risk_usdc=Decimal("0"),
         )
 
-    if effective_equity_usdt <= Decimal("0"):
+    if effective_equity_usdc <= Decimal("0"):
         return PositionSizingResult(
             approved=False,
             reason="ZERO_EQUITY",
             quantity=Decimal("0"),
-            notional_usdt=Decimal("0"),
-            risk_usdt=Decimal("0"),
+            notional_usdc=Decimal("0"),
+            risk_usdc=Decimal("0"),
         )
 
     if open_position_count >= risk_cfg.max_open_positions:
@@ -102,36 +102,36 @@ def calculate_position_size(
             approved=False,
             reason="MAX_OPEN_POSITIONS_REACHED",
             quantity=Decimal("0"),
-            notional_usdt=Decimal("0"),
-            risk_usdt=Decimal("0"),
+            notional_usdc=Decimal("0"),
+            risk_usdc=Decimal("0"),
         )
 
-    max_open_risk_usdt = effective_equity_usdt * risk_cfg.max_total_open_risk_pct
+    max_open_risk_usdc = effective_equity_usdc * risk_cfg.max_total_open_risk_pct
     remaining_risk_budget = max(
         Decimal("0"),
-        max_open_risk_usdt - max(Decimal("0"), current_open_risk_usdt),
+        max_open_risk_usdc - max(Decimal("0"), current_open_risk_usdc),
     )
     if remaining_risk_budget <= Decimal("0"):
         return PositionSizingResult(
             approved=False,
             reason="MAX_OPEN_RISK_REACHED",
             quantity=Decimal("0"),
-            notional_usdt=Decimal("0"),
-            risk_usdt=Decimal("0"),
+            notional_usdc=Decimal("0"),
+            risk_usdc=Decimal("0"),
         )
 
-    q_risk = (effective_equity_usdt * risk_cfg.risk_per_trade_pct) / stop_distance
+    q_risk = (effective_equity_usdc * risk_cfg.risk_per_trade_pct) / stop_distance
     q_portfolio_risk = remaining_risk_budget / stop_distance
-    q_cap = (effective_equity_usdt * risk_cfg.max_asset_notional_pct) / entry_price
+    q_cap = (effective_equity_usdc * risk_cfg.max_asset_notional_pct) / entry_price
 
-    min_reserve = effective_equity_usdt * risk_cfg.min_quote_reserve_pct
-    deployable_quote = max(Decimal("0"), free_quote_usdt - min_reserve)
+    min_reserve = effective_equity_usdc * risk_cfg.min_quote_reserve_pct
+    deployable_quote = max(Decimal("0"), free_quote_usdc - min_reserve)
     q_avail = deployable_quote / entry_price
 
     raw_qty = min(q_risk, q_portfolio_risk, q_cap, q_avail)
     floored_qty = floor_to_scale(raw_qty, market_rules.quantity_scale)
     notional = floored_qty * entry_price
-    risk_usdt = floored_qty * stop_distance
+    risk_usdc = floored_qty * stop_distance
 
     if deployable_quote <= Decimal("0") or floored_qty <= Decimal("0"):
         reason = "INSUFFICIENT_RESERVE" if deployable_quote <= Decimal("0") else "SKIPPED_BELOW_MIN_NOTIONAL"
@@ -139,8 +139,8 @@ def calculate_position_size(
             approved=False,
             reason=reason,
             quantity=Decimal("0"),
-            notional_usdt=Decimal("0"),
-            risk_usdt=Decimal("0"),
+            notional_usdc=Decimal("0"),
+            risk_usdc=Decimal("0"),
         )
 
     required_min_notional = market_rules.min_amount * risk_cfg.min_notional_buffer_multiplier
@@ -149,35 +149,35 @@ def calculate_position_size(
             approved=False,
             reason="SKIPPED_BELOW_MIN_NOTIONAL",
             quantity=floored_qty,
-            notional_usdt=notional,
-            risk_usdt=risk_usdt,
+            notional_usdc=notional,
+            risk_usdc=risk_usdc,
         )
 
     return PositionSizingResult(
         approved=True,
         reason="OK",
         quantity=floored_qty,
-        notional_usdt=notional,
-        risk_usdt=risk_usdt,
+        notional_usdc=notional,
+        risk_usdc=risk_usdc,
     )
 
 
 def evaluate_circuit_breakers(
     *,
-    equity_usdt: Decimal,
-    daily_baseline_usdt: Decimal,
-    hwm_usdt: Decimal,
+    equity_usdc: Decimal,
+    daily_baseline_usdc: Decimal,
+    hwm_usdc: Decimal,
     consecutive_errors: int,
     risk_cfg: RiskConfig,
 ) -> CircuitBreakerStatus:
     """Evaluate portfolio drawdown, daily loss, and consecutive error halts."""
     daily_loss_pct = Decimal("0")
-    if daily_baseline_usdt > Decimal("0"):
-        daily_loss_pct = max(Decimal("0"), (daily_baseline_usdt - equity_usdt) / daily_baseline_usdt)
+    if daily_baseline_usdc > Decimal("0"):
+        daily_loss_pct = max(Decimal("0"), (daily_baseline_usdc - equity_usdc) / daily_baseline_usdc)
 
     drawdown_pct = Decimal("0")
-    if hwm_usdt > Decimal("0"):
-        drawdown_pct = max(Decimal("0"), (hwm_usdt - equity_usdt) / hwm_usdt)
+    if hwm_usdc > Decimal("0"):
+        drawdown_pct = max(Decimal("0"), (hwm_usdc - equity_usdc) / hwm_usdc)
 
     if daily_loss_pct > risk_cfg.daily_loss_halt_pct:
         return CircuitBreakerStatus(

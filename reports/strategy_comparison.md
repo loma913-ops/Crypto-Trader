@@ -4,11 +4,11 @@
 - **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation
 - **Aligned Evaluation Window:** 2019-02-18 19:00 UTC to 2026-12-09 13:00 UTC (68359 bars, common warmup=801, candle gaps=20)
-- **Watchlist:** BTC_USDT, ETH_USDT, LINK_USDT
+- **Watchlist:** BTC_USDC, ETH_USDC, LINK_USDC
 - **Equal-Weight Buy & Hold Benchmark:** Return `+1180.51%`, MaxDD `85.25%`
-- **Seed Capital:** `$400.00` USDT
+- **Seed Capital:** `$400.00` USDC
 - **Cost Assumptions:** Taker fee `0.20%` + Slippage `0.20%` per leg
-- **Shared Risk & Stop Rails:** Risk/Trade `1.00%`, Max Asset `25%`, Min Reserve `15%`, MaxPos `3`, MaxOpenRisk `2.50%`, DD Halt `20%`, ATR `14` x `3.0`, Cooldown `3` bars, LeaderGate `BTC_USDT Regime`
+- **Shared Risk & Stop Rails:** Risk/Trade `1.00%`, Max Asset `25%`, Min Reserve `15%`, MaxPos `3`, MaxOpenRisk `2.50%`, DD Halt `20%`, ATR `14` x `3.0`, Cooldown `3` bars, LeaderGate `BTC_USDC Regime`
 - **Scorecard Weights:** Return `0.25`, Calmar `0.25`, PF `0.20`, Rolling Avg Return `0.20`, Rolling Positive Ratio `0.10`
 
 > **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, `custom` was designed via Train-only analysis and validated on the untouched 30% Holdout, and `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, `ichimoku`, and `parabolic_sar` are evaluated on literature defaults. Always verify blind walk-forward performance in `reports/strategy_backtest_summary.md` and slippage sensitivity below.

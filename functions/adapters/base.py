@@ -34,7 +34,7 @@ def validate_order_side(side: str) -> str:
 
 
 def split_symbol(symbol: str, quote_currency: str) -> tuple[str, str]:
-    """Split a spot symbol like 'BTC_USDT' into uppercase (base_asset, quote_asset)."""
+    """Split a spot symbol like 'BTC_USDC' into uppercase (base_asset, quote_asset)."""
     norm_symbol = symbol.strip().upper()
     norm_quote = quote_currency.strip().upper()
     suffix = f"_{norm_quote}"
@@ -168,7 +168,7 @@ class StopOrder:
     stop_price: Decimal
     state: str
     fill_price: Decimal | None = None
-    fee_usdt: Decimal | None = None
+    fee_usdc: Decimal | None = None
 
 
 class ExchangeAdapter(Protocol):

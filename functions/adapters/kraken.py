@@ -1109,7 +1109,7 @@ class KrakenSpotAdapter(ExchangeAdapter):
                     fill_price = cost / vol_exec
 
         fee_raw = item.get("fee")
-        fee_usdt = _to_decimal(fee_raw, f"stop.{order_id}.fee") if fee_raw not in (None, "") else None
+        fee_usdc = _to_decimal(fee_raw, f"stop.{order_id}.fee") if fee_raw not in (None, "") else None
 
         return StopOrder(
             smart_order_id=order_id,
@@ -1120,7 +1120,7 @@ class KrakenSpotAdapter(ExchangeAdapter):
             stop_price=stop_price,
             state=state,
             fill_price=fill_price,
-            fee_usdt=fee_usdt,
+            fee_usdc=fee_usdc,
         )
 
     def create_stop_order(

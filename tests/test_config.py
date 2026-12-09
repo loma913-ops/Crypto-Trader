@@ -22,7 +22,7 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.firebase.region == "europe-west4"
     assert cfg.firebase.schedule_cron == "1 * * * *"
     assert cfg.firebase.max_instances == 1
-    assert cfg.paper.initial_capital_usdt == Decimal("400.00")
+    assert cfg.paper.initial_capital_usdc == Decimal("400.00")
     assert cfg.paper.taker_fee_pct == Decimal("0.008")
     assert cfg.llm.model_id == "gemini-3.8-flash"
     assert cfg.llm.thinking_level == "LOW"
@@ -50,7 +50,7 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.risk.max_open_positions == 3
     assert cfg.risk.max_total_open_risk_pct == Decimal("0.045")
     assert cfg.risk.max_drawdown_halt_pct == Decimal("0.25")
-    assert cfg.backtest.initial_capital_usdt == Decimal("400.00")
+    assert cfg.backtest.initial_capital_usdc == Decimal("400.00")
     assert cfg.backtest.taker_fee_pct == Decimal("0.008")
     assert cfg.backtest.report_path == "reports/strategy_backtest_summary.md"
     assert cfg.backtest.trades_report_path == "reports/strategy_backtest_trades.md"
@@ -119,7 +119,7 @@ def test_missing_key_raises_config_error(tmp_path: Path) -> None:
 
 def test_watchlist_quote_mismatch_raises_config_error(tmp_path: Path) -> None:
     bad_toml = Path("config/agent_config.toml").read_text(encoding="utf-8").replace(
-        '"LINK_USDC"', '"LINK_USDT"'
+        '"LINK_USDC"', '"LINK_USDC"'
     )
     bad_file = tmp_path / "bad_pair.toml"
     bad_file.write_text(bad_toml, encoding="utf-8")

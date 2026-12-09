@@ -363,6 +363,7 @@ class KrakenSpotAdapter(ExchangeAdapter):
         use_json: bool = False,
         allow_transient_retry: bool = True,
         allow_unknown_order_none: bool = False,
+        token_cost: float = 1.0,
     ) -> Any:
         if is_write and not self._allow_private_writes:
             raise PrivateWriteBlockedError(
@@ -373,9 +374,10 @@ class KrakenSpotAdapter(ExchangeAdapter):
 
         attempts = self._config.max_retries + 1
         last_error_msg = ""
+        effective_cost = min(max(1.0, token_cost), float(self._config.private_rate_limit_burst))
 
         for attempt in range(attempts):
-            self._private_rate_limiter.acquire()
+            self._private_rate_limiter.acquire(effective_cost)
             nonce = self._next_nonce()
             payload_fields: dict[str, Any] = {"nonce": int(nonce) if use_json else nonce}
             if data:
@@ -880,6 +882,7 @@ class KrakenSpotAdapter(ExchangeAdapter):
                         "ofs": ofs,
                     },
                     is_write=False,
+                    token_cost=2.0,
                 )
                 if not isinstance(result, dict):
                     raise ExchangeAPIError(

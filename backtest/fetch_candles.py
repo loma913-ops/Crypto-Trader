@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+from datetime import datetime, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -174,9 +175,15 @@ def fetch_symbol_history_from_trades(
                 accumulators[iv] = CandleAccumulator.from_serialized_buckets(
                     step_sec, iv_start, iv_end, raw_intervals[iv]
                 )
-        print(f"Resuming {symbol} trades download from checkpoint cursor={cursor_ns}")
+        print(f"Resuming {symbol} trades download from checkpoint cursor={cursor_ns}", flush=True)
+    else:
+        start_iso = datetime.fromtimestamp(min_start_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        end_iso = datetime.fromtimestamp(max_end_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        print(f"[{symbol}] Downloading /0/public/Trades from {start_iso} to {end_iso}...", flush=True)
 
+    total_span_ms = max(1, max_end_ms - min_start_ms)
     pages = 0
+    total_trades = 0
     while True:
         ticks, next_ns = adapter.get_trades_page(symbol, since_ns=cursor_ns)
         if not ticks:
@@ -188,8 +195,18 @@ def fetch_symbol_history_from_trades(
                 acc.add_tick(tick)
 
         pages += 1
+        total_trades += len(ticks)
         reached_end = next_ns == cursor_ns or ticks[-1].time_ms >= max_end_ms
         cursor_ns = next_ns
+
+        if pages == 1 or pages % 10 == 0 or reached_end:
+            last_ms = min(ticks[-1].time_ms, max_end_ms)
+            pct = max(0.0, min(100.0, ((last_ms - min_start_ms) / total_span_ms) * 100.0))
+            last_iso = datetime.fromtimestamp(last_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            print(
+                f"[{symbol}] page {pages} ({total_trades:,} trades) | reached {last_iso} ({pct:.1f}%)",
+                flush=True,
+            )
 
         if checkpoint_path is not None and not reached_end and (pages % checkpoint_every_pages == 0):
             checkpoint_payload = {

@@ -62,7 +62,7 @@ class _MockExchange:
 
     def get_market_rules(self, symbols: Sequence[str]) -> dict[str, MarketRules]:
         return {
-            s: MarketRules(s, s.split("_")[0], "USDT", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
+            s: MarketRules(s, s.split("_")[0], "USDC", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
             for s in symbols
         }
 
@@ -102,7 +102,8 @@ class _MockExchange:
             qty = self.sell_fill_qty_override
         else:
             qty = quantity
-        return OrderFill("ord_1", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDT", "FILLED")
+        assert len(client_order_id) <= 18
+        return OrderFill("ord_1", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDC", "FILLED")
 
     def place_market_order(
         self,
@@ -114,7 +115,8 @@ class _MockExchange:
         if side == "SELL":
             self.market_sells.append((symbol, quantity))
         qty = self.sell_fill_qty_override if (side == "SELL" and self.sell_fill_qty_override is not None) else quantity
-        return OrderFill("ord_m", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDT", "FILLED")
+        assert len(client_order_id) <= 18
+        return OrderFill("ord_m", client_order_id, symbol, side, qty, self.book_price, Decimal("0.1"), "USDC", "FILLED")
 
     def create_stop_order(
         self,
@@ -125,7 +127,8 @@ class _MockExchange:
         client_order_id: str,
     ) -> StopOrder:
         if self.fail_create_stop:
-            raise RuntimeError("Poloniex smartorders 500")
+            raise RuntimeError("Kraken AddOrder stop-loss 500")
+        assert len(client_order_id) <= 18
         stp = StopOrder("stp_new", client_order_id, symbol, side, quantity, stop_price, "PENDING")
         self.stops["stp_new"] = stp
         return stp
@@ -191,7 +194,7 @@ def test_reconciler_dust_vs_unexplained_balance_and_cashflow_hwm() -> None:
     store = FirestoreStore(db, now_fn=lambda: now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
@@ -203,13 +206,13 @@ def test_reconciler_dust_vs_unexplained_balance_and_cashflow_hwm() -> None:
     # Sub-minAmount BTC dust (0.005 * 100 = 0.50 < 1.00) must be ignored for phantom check!
     ex = _MockExchange(
         balances={
-            "USDT": Balance("USDT", Decimal("300.00"), Decimal("0")),
+            "USDC": Balance("USDC", Decimal("300.00"), Decimal("0")),
             "BTC": Balance("BTC", Decimal("0.005"), Decimal("0")),
         },
         candles=candles,
     )
     ex.activities = [
-        WalletActivity("wd_1", "WITHDRAWAL", "USDT", Decimal("100.00"), "COMPLETED", int(now.timestamp() * 1000))
+        WalletActivity("wd_1", "WITHDRAWAL", "USDC", Decimal("100.00"), "COMPLETED", int(now.timestamp() * 1000))
     ]
     rules = ex.get_market_rules(cfg.exchange.watchlist)
     recon = reconcile_state(
@@ -238,7 +241,7 @@ def test_reconciler_dust_vs_unexplained_balance_and_cashflow_hwm() -> None:
         market_rules=rules,
         now_fn=lambda: now,
     )
-    assert recon2.mismatch_symbols == ("ETH_USDT",)
+    assert recon2.mismatch_symbols == ("ETH_USDC",)
     assert recon2.halted_now is True
     assert recon2.runtime.halted is True
     assert ex.canceled_open_orders is True
@@ -314,13 +317,13 @@ def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(
     store = FirestoreStore(db, now_fn=lambda: now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
-    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))}, candles=candles)
+    ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles)
     ex.fill_qty_override = Decimal("0.005")  # 0.005 * 100 = 0.50 < minAmount 1.0
 
-    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDT"))
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDC"))
     res_dust = run_trading_cycle(
         config=cfg,
         adapter=ex,
@@ -331,7 +334,7 @@ def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(
         sleeper=lambda _: None,
     )
     assert any(a["action"] == "PARTIAL_FILL_DUST" for a in res_dust.actions)
-    assert store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"].status == "FLAT"
+    assert store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"].status == "FLAT"
 
     # Case 2: Smart Order creation fails -> immediate MARKET exit + HALTED_SOFT.
     ex.fill_qty_override = None
@@ -353,7 +356,7 @@ def test_executor_entry_partial_dust_and_smart_order_fail_emergency_exit(
 def test_executor_daily_heartbeat_vs_quiet_cycle(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = load_config()
     cfg = replace(cfg, strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)))
-    # Poloniex 00:00 UTC boundary candle closes at 23:59:59.999Z -> heartbeat notification enabled.
+    # Kraken 00:00 UTC boundary candle closes at 23:59:59.999Z -> heartbeat notification enabled.
     hb_now = datetime(2026, 12, 7, 0, 1, tzinfo=timezone.utc)
     start_hb = datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc)
     candles_hb = {s: _make_candles(12, start_dt=start_hb) for s in cfg.exchange.watchlist}
@@ -362,10 +365,10 @@ def test_executor_daily_heartbeat_vs_quiet_cycle(monkeypatch: pytest.MonkeyPatch
     store = FirestoreStore(db, now_fn=lambda: hb_now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
-    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))}, candles=candles_hb)
+    ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles_hb)
     monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy())
 
     sent_msgs: list[str] = []
@@ -411,13 +414,13 @@ def test_reconciler_requires_market_rules_without_fallback() -> None:
     store = FirestoreStore(db, now_fn=lambda: now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
     candles = {s: _make_candles(10) for s in cfg.exchange.watchlist}
-    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400"), Decimal("0"))}, candles=candles)
-    incomplete_rules = ex.get_market_rules(["BTC_USDT"])
+    ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400"), Decimal("0"))}, candles=candles)
+    incomplete_rules = ex.get_market_rules(["BTC_USDC"])
 
     with pytest.raises(ValueError, match="Missing MarketRules"):
         reconcile_state(
@@ -444,13 +447,13 @@ def test_executor_unfilled_exit_keeps_position_open_and_halts(
     store = FirestoreStore(db, now_fn=lambda: now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
-    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))}, candles=candles)
+    ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles)
 
-    # First open BTC_USDT cleanly.
-    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDT"))
+    # First open BTC_USDC cleanly.
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDC"))
     res_open = run_trading_cycle(
         config=cfg,
         adapter=ex,
@@ -461,11 +464,11 @@ def test_executor_unfilled_exit_keeps_position_open_and_halts(
         sleeper=lambda _: None,
     )
     assert any(a["action"] == "ENTRY_OPENED" for a in res_open.actions)
-    opened_pos = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"]
+    opened_pos = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"]
     assert opened_pos.status == "OPEN"
     ex.balances["BTC"] = Balance("BTC", opened_pos.qty, Decimal("0"))
-    ex.balances["USDT"] = Balance(
-        "USDT",
+    ex.balances["USDC"] = Balance(
+        "USDC",
         Decimal("400.00") - (opened_pos.qty * opened_pos.entry_price),
         Decimal("0"),
     )
@@ -474,7 +477,7 @@ def test_executor_unfilled_exit_keeps_position_open_and_halts(
     ex.sell_fill_qty_override = Decimal("0")
     later = now + timedelta(hours=4)
     ex.candles = {s: _make_candles(12, start_dt=later - timedelta(hours=4 * 12)) for s in cfg.exchange.watchlist}
-    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(exit_sym="BTC_USDT"))
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(exit_sym="BTC_USDC"))
     res_exit = run_trading_cycle(
         config=cfg,
         adapter=ex,
@@ -486,9 +489,9 @@ def test_executor_unfilled_exit_keeps_position_open_and_halts(
     )
     assert any(a["action"] == "EXIT_ORDER_UNFILLED" for a in res_exit.actions)
     after_snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
-    assert after_snap.positions["BTC_USDT"].status == "OPEN"
+    assert after_snap.positions["BTC_USDC"].status == "OPEN"
     assert after_snap.runtime.halted is True
-    assert after_snap.runtime.halt_reason == "EXIT_ORDER_UNFILLED:BTC_USDT"
+    assert after_snap.runtime.halt_reason == "EXIT_ORDER_UNFILLED:BTC_USDC"
 
 
 def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistence(
@@ -504,12 +507,12 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
     store = FirestoreStore(db, now_fn=lambda: now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
-    ex = _MockExchange(balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))}, candles=candles)
+    ex = _MockExchange(balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))}, candles=candles)
 
-    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDT"))
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(entry_sym="BTC_USDC"))
     run_trading_cycle(
         config=cfg,
         adapter=ex,
@@ -519,9 +522,9 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
         now_fn=lambda: now,
         sleeper=lambda _: None,
     )
-    opened_pos = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"]
+    opened_pos = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"]
     ex.balances["BTC"] = Balance("BTC", opened_pos.qty, Decimal("0"))
-    ex.balances["USDT"] = Balance("USDT", Decimal("400.00") - (opened_pos.qty * opened_pos.entry_price), Decimal("0"))
+    ex.balances["USDC"] = Balance("USDC", Decimal("400.00") - (opened_pos.qty * opened_pos.entry_price), Decimal("0"))
 
     # Seed consecutive_errors = 1; partial unfilled exit must keep position OPEN with remaining qty,
     # halt, and NOT reset consecutive_errors to 0 because errors_log is non-empty.
@@ -531,7 +534,7 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
     ex.sell_fill_qty_override = opened_pos.qty / Decimal("4")  # IOC + MKT together fill 50%, leaving >= minAmount
     later = now + timedelta(hours=4)
     ex.candles = {s: _make_candles(12, start_dt=later - timedelta(hours=4 * 12)) for s in cfg.exchange.watchlist}
-    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(exit_sym="BTC_USDT"))
+    monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy(exit_sym="BTC_USDC"))
     res_partial = run_trading_cycle(
         config=cfg,
         adapter=ex,
@@ -543,11 +546,11 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
     )
     assert any(a["action"] == "EXIT_ORDER_PARTIAL_UNFILLED" for a in res_partial.actions)
     snap_after = store.load_cycle_snapshot(cfg.exchange.watchlist)
-    assert snap_after.positions["BTC_USDT"].status == "OPEN"
-    assert snap_after.positions["BTC_USDT"].qty > Decimal("0")
-    assert snap_after.positions["BTC_USDT"].smart_order_id == ""
+    assert snap_after.positions["BTC_USDC"].status == "OPEN"
+    assert snap_after.positions["BTC_USDC"].qty > Decimal("0")
+    assert snap_after.positions["BTC_USDC"].smart_order_id == ""
     assert snap_after.runtime.halted is True
-    assert snap_after.runtime.halt_reason == "EXIT_ORDER_PARTIAL_UNFILLED:BTC_USDT"
+    assert snap_after.runtime.halt_reason == "EXIT_ORDER_PARTIAL_UNFILLED:BTC_USDC"
     assert snap_after.portfolio.consecutive_errors == 1
 
     # Sub-hourly heartbeat check: 00:15 UTC close (00:15:00 boundary -> minute != 0) is NOT heartbeat,
@@ -557,7 +560,7 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
     store_hb = FirestoreStore(db_hb, now_fn=lambda: hb_min15)
     store_hb.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     sub_candles = []
@@ -578,7 +581,7 @@ def test_executor_partial_unfilled_exit_subhourly_heartbeat_and_error_persistenc
             )
         )
     ex_sub = _MockExchange(
-        balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))},
+        balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))},
         candles={s: sub_candles for s in cfg.exchange.watchlist},
     )
     monkeypatch.setattr("core.executor.build_strategy", lambda *_: _StubStrategy())
@@ -601,28 +604,28 @@ def test_execute_flatten_survives_single_symbol_orderbook_error() -> None:
     store = FirestoreStore(db, now_fn=lambda: now)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     candles = {s: _make_candles(10) for s in cfg.exchange.watchlist}
 
     class _PartialBookFailExchange(_MockExchange):
         def get_orderbook_top(self, symbol: str) -> OrderBookTop:
-            if symbol == "BTC_USDT":
+            if symbol == "BTC_USDC":
                 raise RuntimeError("orderbook timeout")
             return super().get_orderbook_top(symbol)
 
     ex = _PartialBookFailExchange(
         balances={
-            "USDT": Balance("USDT", Decimal("200"), Decimal("0")),
+            "USDC": Balance("USDC", Decimal("200"), Decimal("0")),
             "BTC": Balance("BTC", Decimal("0.01"), Decimal("0")),
             "ETH": Balance("ETH", Decimal("1.0"), Decimal("0")),
         },
         candles=candles,
     )
     res = execute_flatten(config=cfg, adapter=ex, store=store)
-    assert any("BTC_USDT: orderbook timeout" in e for e in res.errors)
-    assert any(item.startswith("ETH_USDT:") for item in res.liquidated_symbols)
+    assert any("BTC_USDC: orderbook timeout" in e for e in res.errors)
+    assert any(item.startswith("ETH_USDC:") for item in res.liquidated_symbols)
     assert store.load_runtime_config().halted is True
 
 
@@ -674,22 +677,22 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
                 )
             return None
 
-    # 1. Bearish BTC_USDT blocks ETH_USDT before candidate or LLM veto evaluation
+    # 1. Bearish BTC_USDC blocks ETH_USDC before candidate or LLM veto evaluation
     db1 = FakeFirestoreClient(clock_fn=lambda: now)
     store1 = FirestoreStore(db1, now_fn=lambda: now)
     store1.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     ex1 = _MockExchange(
-        balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))},
+        balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))},
         candles=candles,
     )
     veto1 = _CountingVetoGate()
     monkeypatch.setattr(
         "core.executor.build_strategy",
-        lambda *_: _LeaderAndMultiEntryStrategy(leader_bullish=False, entry_syms={"ETH_USDT"}),
+        lambda *_: _LeaderAndMultiEntryStrategy(leader_bullish=False, entry_syms={"ETH_USDC"}),
     )
     res1 = run_trading_cycle(
         config=cfg,
@@ -702,18 +705,18 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
     )
     assert veto1.calls == 0
     assert res1.actions == ()
-    assert store1.load_cycle_snapshot(cfg.exchange.watchlist).positions["ETH_USDT"].status == "FLAT"
+    assert store1.load_cycle_snapshot(cfg.exchange.watchlist).positions["ETH_USDC"].status == "FLAT"
 
     # 2. Portfolio max_open_positions=3 blocks 4th candidate before LLM veto
     db2 = FakeFirestoreClient(clock_fn=lambda: now)
     store2 = FirestoreStore(db2, now_fn=lambda: now)
     store2.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     snap2 = store2.load_cycle_snapshot(cfg.exchange.watchlist)
-    for open_sym in ("BTC_USDT", "ETH_USDT", "SOL_USDT"):
+    for open_sym in ("BTC_USDC", "ETH_USDC", "SOL_USDC"):
         store2.upsert_position_and_event(
             open_sym,
             snap2.positions[open_sym].revision,
@@ -742,7 +745,7 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
         )
     ex2 = _MockExchange(
         balances={
-            "USDT": Balance("USDT", Decimal("250.00"), Decimal("0")),
+            "USDC": Balance("USDC", Decimal("250.00"), Decimal("0")),
             "BTC": Balance("BTC", Decimal("0.5"), Decimal("0")),
             "ETH": Balance("ETH", Decimal("0.5"), Decimal("0")),
             "SOL": Balance("SOL", Decimal("0.5"), Decimal("0")),
@@ -751,12 +754,12 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
     )
     ex2.stops = {
         f"stp_{s}": StopOrder(f"stp_{s}", f"cid_{s}", s, "SELL", Decimal("0.5"), Decimal("98"), "PENDING")
-        for s in ("BTC_USDT", "ETH_USDT", "SOL_USDT")
+        for s in ("BTC_USDC", "ETH_USDC", "SOL_USDC")
     }
     veto2 = _CountingVetoGate()
     monkeypatch.setattr(
         "core.executor.build_strategy",
-        lambda *_: _LeaderAndMultiEntryStrategy(leader_bullish=True, entry_syms={"LINK_USDT"}),
+        lambda *_: _LeaderAndMultiEntryStrategy(leader_bullish=True, entry_syms={"LINK_USDC"}),
     )
     res2 = run_trading_cycle(
         config=cfg,
@@ -768,5 +771,5 @@ def test_executor_leader_gate_and_portfolio_risk_caps_skip_before_veto(
         sleeper=lambda _: None,
     )
     assert veto2.calls == 0
-    assert any(a["action"] == "MAX_OPEN_POSITIONS_REACHED" and a["symbol"] == "LINK_USDT" for a in res2.actions)
-    assert store2.load_cycle_snapshot(cfg.exchange.watchlist).positions["LINK_USDT"].status == "FLAT"
+    assert any(a["action"] == "MAX_OPEN_POSITIONS_REACHED" and a["symbol"] == "LINK_USDC" for a in res2.actions)
+    assert store2.load_cycle_snapshot(cfg.exchange.watchlist).positions["LINK_USDC"].status == "FLAT"

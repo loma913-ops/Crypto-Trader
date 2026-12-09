@@ -10,7 +10,7 @@
 - **Shared Stop/Cooldown Config:** ATR `14` x `3.0`, Cooldown `3` HOUR_4 bars, LeaderGate `BTC_USDT Regime`
 - **Active Risk Config:** Risk/Trade `2.00%`, Max Asset `35%`, Min Reserve `10%`, MaxPos `3`, MaxOpenRisk `4.50%`, DD Halt `25%`
 
-## 1. Live Poloniex Market Rules & Buy-and-Hold Benchmark
+## 1. Market Rules & Buy-and-Hold Benchmark (Archived Pre-Migration Baseline)
 
 | Symbol | State | Price Scale | Quantity Scale | Min Amount | Window B&H Return | Window B&H MaxDD |
 | --- | --- | --- | --- | --- | --- | --- |

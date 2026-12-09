@@ -9,8 +9,8 @@ from firebase_admin import firestore
 from firebase_functions import https_fn, options, scheduler_fn
 
 from adapters.base import ExchangeAdapter
+from adapters.kraken import KrakenSpotAdapter
 from adapters.paper import PaperAdapter
-from adapters.poloniex import PoloniexSpotAdapter
 from config import AgentConfig, ConfigError, load_config
 from core.executor import run_trading_cycle
 from llm.news_fetcher import NewsFetcher
@@ -29,11 +29,11 @@ def _ensure_firebase_app() -> None:
 
 
 def _build_adapter(mode: str, cfg: AgentConfig, store: FirestoreStore) -> ExchangeAdapter:
-    if cfg.exchange.name.lower() != "poloniex":
+    if cfg.exchange.name.lower() != "kraken":
         raise ConfigError(f"Unsupported exchange adapter: {cfg.exchange.name!r}")
     norm_mode = mode.upper()
     if norm_mode == "SHADOW":
-        public_adapter = PoloniexSpotAdapter(cfg.exchange, allow_private_writes=False)
+        public_adapter = KrakenSpotAdapter(cfg.exchange, allow_private_writes=False)
         return PaperAdapter(
             public_adapter=public_adapter,
             store=store,
@@ -44,10 +44,10 @@ def _build_adapter(mode: str, cfg: AgentConfig, store: FirestoreStore) -> Exchan
         raise ValueError(f"Unsupported runtime mode: {mode!r}")
 
     ex_secrets = load_exchange_secrets(cfg.firebase.exchange_secret_name, required=True)
-    return PoloniexSpotAdapter(
+    return KrakenSpotAdapter(
         cfg.exchange,
-        api_key=ex_secrets.poloniex_api_key,
-        api_secret=ex_secrets.poloniex_api_secret,
+        api_key=ex_secrets.kraken_api_key,
+        api_secret=ex_secrets.kraken_api_secret,
         allow_private_writes=True,
     )
 

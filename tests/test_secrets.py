@@ -62,10 +62,10 @@ def test_load_exchange_secrets_shadow_vs_live() -> None:
 
     valid = {
         "EXCHANGE_SECRETS": json.dumps(
-            {"poloniex_api_key": "pk_1", "poloniex_api_secret": "ps_1"}
+            {"kraken_api_key": "kk_1", "kraken_api_secret": "ks_1"}
         )
     }
     ex = load_exchange_secrets("EXCHANGE_SECRETS", required=True, env=valid)
     assert ex is not None
-    assert ex.poloniex_api_key == "pk_1"
-    assert "ps_1" not in repr(ex)
+    assert ex.kraken_api_key == "kk_1"
+    assert "ks_1" not in repr(ex)

@@ -365,7 +365,7 @@ def test_run_simulation_mtf_requires_regime_candles_and_enforces_4h_cooldown() -
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         strategy=replace(
             cfg.strategy,
             common=replace(cfg.strategy.common, reentry_cooldown_bars=2, atr_stop_multiplier=Decimal("3.0")),
@@ -373,7 +373,7 @@ def test_run_simulation_mtf_requires_regime_candles_and_enforces_4h_cooldown() -
         backtest=replace(cfg.backtest, taker_fee_pct=Decimal("0.001"), slippage_pct=Decimal("0.0")),
     )
     rules = {
-        "BTC_USDT": MarketRules("BTC_USDT", "BTC", "USDT", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
+        "BTC_USDC": MarketRules("BTC_USDC", "BTC", "USDC", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL")
     }
     start = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
     # 8 4H bars (32 hours), 32 1H bars
@@ -388,7 +388,7 @@ def test_run_simulation_mtf_requires_regime_candles_and_enforces_4h_cooldown() -
         run_simulation(
             config=cfg,
             strategy=strat_err,
-            candles_by_symbol={"BTC_USDT": h1},
+            candles_by_symbol={"BTC_USDC": h1},
             market_rules=rules,
             initial_capital_usdt=Decimal("400"),
         )
@@ -407,8 +407,8 @@ def test_run_simulation_mtf_requires_regime_candles_and_enforces_4h_cooldown() -
     summary = run_simulation(
         config=cfg,
         strategy=strat,
-        candles_by_symbol={"BTC_USDT": h1},
-        regime_candles_by_symbol={"BTC_USDT": h4},
+        candles_by_symbol={"BTC_USDC": h1},
+        regime_candles_by_symbol={"BTC_USDC": h4},
         market_rules=rules,
         initial_capital_usdt=Decimal("400"),
     )
@@ -551,7 +551,7 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         strategy=replace(
             cfg.strategy,
             common=replace(cfg.strategy.common, reentry_cooldown_bars=3, atr_stop_multiplier=Decimal("3.0")),
@@ -569,11 +569,11 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
     store = FirestoreStore(db, now_fn=lambda: now_mid)
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     ex = _MtfMockExchange(
-        balances={"USDT": Balance("USDT", Decimal("400.00"), Decimal("0"))},
+        balances={"USDC": Balance("USDC", Decimal("400.00"), Decimal("0"))},
         h1_candles=h1,
         h4_candles=h4,
     )
@@ -602,14 +602,14 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
     assert "HOUR_1" in ex.fetched_intervals
     assert "HOUR_4" in ex.fetched_intervals
     assert any(a["action"] == "ENTRY_OPENED" for a in res1.actions)
-    pos1 = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"]
+    pos1 = store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"]
     assert pos1.status == "OPEN"
     # Stop anchored to 4H ATR (5 * 3.0 = 15 -> 85), NOT 1H ATR (1 * 3.0 = 3 -> 97)
     assert pos1.stop_price == Decimal("85.00")
 
     # Update mock exchange balances to hold opened BTC and run at 06:01 UTC (not a 4H close)
     ex.balances["BTC"] = Balance("BTC", pos1.qty, Decimal("0"))
-    ex.balances["USDT"] = Balance("USDT", Decimal("400.00") - (pos1.qty * pos1.entry_price), Decimal("0"))
+    ex.balances["USDC"] = Balance("USDC", Decimal("400.00") - (pos1.qty * pos1.entry_price), Decimal("0"))
     now_0601 = datetime(2026, 12, 7, 6, 1, tzinfo=timezone.utc)
     res2 = run_trading_cycle(
         config=cfg,
@@ -621,7 +621,7 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
         sleeper=lambda _: None,
     )
     # Even though 4H exit_bars contains 6, 06:00 is NOT a 4H close -> position stays OPEN
-    assert store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"].status == "OPEN"
+    assert store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"].status == "OPEN"
     assert not any(a["action"] == "EXIT_TREND" for a in res2.actions)
 
     # Run at 08:01 UTC (exact 4H bar close [04:00..08:00]): exit MUST trigger now!
@@ -636,12 +636,12 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
         sleeper=lambda _: None,
     )
     assert any(a["action"] == "EXIT_TREND" for a in res3.actions)
-    assert store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"].status == "FLAT"
+    assert store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"].status == "FLAT"
 
     # Verify reconciler sets 4H-based cooldown (3 * 4H = 12 hours) when stop triggers off-cycle
     store.upsert_position_and_event(
-        "BTC_USDT",
-        store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDT"].revision,
+        "BTC_USDC",
+        store.load_cycle_snapshot(cfg.exchange.watchlist).positions["BTC_USDC"].revision,
         status="OPEN",
         strategy_name="controlled_mtf",
         qty=Decimal("1"),
@@ -666,19 +666,19 @@ def test_live_executor_and_reconciler_mtf_cycle(monkeypatch: pytest.MonkeyPatch)
         ),
     )
     ex.balances["BTC"] = Balance("BTC", Decimal("0"), Decimal("0"))
-    ex.stops = {"stp_off": StopOrder("stp_off", "cid", "BTC_USDT", "SELL", Decimal("1"), Decimal("85"), "TRIGGERED", fill_price=Decimal("85"), fee_usdt=Decimal("0.1"))}
+    ex.stops = {"stp_off": StopOrder("stp_off", "cid", "BTC_USDC", "SELL", Decimal("1"), Decimal("85"), "TRIGGERED", fill_price=Decimal("85"), fee_usdt=Decimal("0.1"))}
     snap_before_stop = store.load_cycle_snapshot(cfg.exchange.watchlist)
     recon = reconcile_state(
         config=cfg,
         adapter=ex,
         store=store,
         snapshot=snap_before_stop,
-        candles_by_symbol={"BTC_USDT": h1["BTC_USDT"][:32]},
-        market_rules=ex.get_market_rules(["BTC_USDT"]),
+        candles_by_symbol={"BTC_USDC": h1["BTC_USDC"][:32]},
+        market_rules=ex.get_market_rules(["BTC_USDC"]),
         now_fn=lambda: now_0801,
     )
-    latest_h1_close = datetime.fromtimestamp(h1["BTC_USDT"][31].close_time_ms / 1000, tz=timezone.utc)
-    assert recon.positions["BTC_USDT"].cooldown_until_candle_at == latest_h1_close + timedelta(hours=12)
+    latest_h1_close = datetime.fromtimestamp(h1["BTC_USDC"][31].close_time_ms / 1000, tz=timezone.utc)
+    assert recon.positions["BTC_USDC"].cooldown_until_candle_at == latest_h1_close + timedelta(hours=12)
 
 
 def test_leader_regime_gate_allows_leader_blocks_alts_and_fails_closed() -> None:

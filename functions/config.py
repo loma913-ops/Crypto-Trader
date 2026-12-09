@@ -25,28 +25,22 @@ REGISTERED_STRATEGIES: tuple[str, ...] = (
     "parabolic_sar",
 )
 VALID_STRATEGIES = frozenset(REGISTERED_STRATEGIES)
-VALID_EXCHANGES = frozenset({"poloniex"})
+VALID_EXCHANGES = frozenset({"kraken"})
 VALID_FIREBASE_MEMORY_MB = frozenset({128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768})
-VALID_POLONIEX_ORDERBOOK_LIMITS = frozenset({5, 10, 20, 50, 100, 150})
+KRAKEN_ORDERBOOK_DEPTH_MIN = 1
+KRAKEN_ORDERBOOK_DEPTH_MAX = 500
 VALID_LLM_THINKING_LEVELS = frozenset({"NONE", "MINIMAL", "LOW", "MEDIUM", "HIGH"})
-POLONIEX_CANDLE_INTERVAL_SECONDS: dict[str, int] = {
+KRAKEN_CANDLE_INTERVAL_SECONDS: dict[str, int] = {
     "MINUTE_1": 60,
     "MINUTE_5": 300,
-    "MINUTE_10": 600,
     "MINUTE_15": 900,
     "MINUTE_30": 1800,
     "HOUR_1": 3600,
-    "HOUR_2": 7200,
     "HOUR_4": 14400,
-    "HOUR_6": 21600,
-    "HOUR_12": 43200,
     "DAY_1": 86400,
-    "DAY_3": 259200,
     "WEEK_1": 604800,
 }
-VALID_RESEARCH_INTERVALS = frozenset(
-    k for k in POLONIEX_CANDLE_INTERVAL_SECONDS if k != "MINUTE_10"
-)
+VALID_RESEARCH_INTERVALS = frozenset(KRAKEN_CANDLE_INTERVAL_SECONDS.keys())
 
 
 class ConfigError(ValueError):
@@ -70,7 +64,6 @@ class ExchangeConfig:
     rate_limit_requests_per_second: float
     rate_limit_burst: int
     candles_per_page: int
-    recv_window_ms: int
     private_rate_limit_requests_per_second: float
     private_rate_limit_burst: int
     fee_estimate_pct: Decimal
@@ -904,20 +897,21 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             f"exchange.max_retry_delay_seconds ({ex_max_retry_delay}) must be >= "
             f"exchange.retry_backoff_seconds ({ex_retry_backoff})"
         )
-    orderbook_depth_limit = _req_int(ex_tbl, "exchange", "orderbook_depth_limit", min_val=5, max_val=150)
-    if orderbook_depth_limit not in VALID_POLONIEX_ORDERBOOK_LIMITS:
-        raise ConfigError(
-            f"exchange.orderbook_depth_limit must be one of {sorted(VALID_POLONIEX_ORDERBOOK_LIMITS)}, "
-            f"got {orderbook_depth_limit}"
-        )
+    orderbook_depth_limit = _req_int(
+        ex_tbl,
+        "exchange",
+        "orderbook_depth_limit",
+        min_val=KRAKEN_ORDERBOOK_DEPTH_MIN,
+        max_val=KRAKEN_ORDERBOOK_DEPTH_MAX,
+    )
 
     candle_interval = _req_str(ex_tbl, "exchange", "candle_interval")
-    if candle_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+    if candle_interval not in KRAKEN_CANDLE_INTERVAL_SECONDS:
         raise ConfigError(
-            f"exchange.candle_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+            f"exchange.candle_interval must be one of {sorted(KRAKEN_CANDLE_INTERVAL_SECONDS)}, "
             f"got {candle_interval!r}"
         )
-    candle_interval_seconds = POLONIEX_CANDLE_INTERVAL_SECONDS[candle_interval]
+    candle_interval_seconds = KRAKEN_CANDLE_INTERVAL_SECONDS[candle_interval]
     if "candle_interval_seconds" in ex_tbl:
         explicit_interval_seconds = _req_int(ex_tbl, "exchange", "candle_interval_seconds", min_val=60)
         if explicit_interval_seconds != candle_interval_seconds:
@@ -947,8 +941,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             ex_tbl, "exchange", "rate_limit_requests_per_second", min_val=0.001
         ),
         rate_limit_burst=_req_int(ex_tbl, "exchange", "rate_limit_burst", min_val=1),
-        candles_per_page=_req_int(ex_tbl, "exchange", "candles_per_page", min_val=1, max_val=500),
-        recv_window_ms=_req_int(ex_tbl, "exchange", "recv_window_ms", min_val=100, max_val=60000),
+        candles_per_page=_req_int(ex_tbl, "exchange", "candles_per_page", min_val=1, max_val=720),
         private_rate_limit_requests_per_second=_req_float(
             ex_tbl, "exchange", "private_rate_limit_requests_per_second", min_val=0.001
         ),
@@ -990,12 +983,12 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     mtf_enabled = _req_bool(st_mtf_tbl, "strategy.mtf", "enabled")
     regime_interval = _req_str(st_mtf_tbl, "strategy.mtf", "regime_interval")
     allow_regime_bar_entry = _req_bool(st_mtf_tbl, "strategy.mtf", "allow_regime_bar_entry")
-    if regime_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+    if regime_interval not in KRAKEN_CANDLE_INTERVAL_SECONDS:
         raise ConfigError(
-            f"strategy.mtf.regime_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+            f"strategy.mtf.regime_interval must be one of {sorted(KRAKEN_CANDLE_INTERVAL_SECONDS)}, "
             f"got {regime_interval!r}"
         )
-    regime_interval_seconds = POLONIEX_CANDLE_INTERVAL_SECONDS[regime_interval]
+    regime_interval_seconds = KRAKEN_CANDLE_INTERVAL_SECONDS[regime_interval]
     if mtf_enabled:
         if regime_interval_seconds <= candle_interval_seconds:
             raise ConfigError(
@@ -1517,22 +1510,22 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         m_sec = f"comparison.timeframe_matrix[{idx}]"
         m_label = _req_str(m_tbl, m_sec, "label")
         m_interval = _req_str(m_tbl, m_sec, "candle_interval")
-        if m_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+        if m_interval not in KRAKEN_CANDLE_INTERVAL_SECONDS:
             raise ConfigError(
-                f"{m_sec}.candle_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+                f"{m_sec}.candle_interval must be one of {sorted(KRAKEN_CANDLE_INTERVAL_SECONDS)}, "
                 f"got {m_interval!r}"
             )
         m_mtf = _req_bool(m_tbl, m_sec, "mtf_enabled")
         m_reg_interval = _req_str(m_tbl, m_sec, "regime_interval")
-        if m_reg_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+        if m_reg_interval not in KRAKEN_CANDLE_INTERVAL_SECONDS:
             raise ConfigError(
-                f"{m_sec}.regime_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+                f"{m_sec}.regime_interval must be one of {sorted(KRAKEN_CANDLE_INTERVAL_SECONDS)}, "
                 f"got {m_reg_interval!r}"
             )
         m_allow_reg = _req_bool(m_tbl, m_sec, "allow_regime_bar_entry")
         if m_mtf:
-            m_iv_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[m_interval]
-            m_reg_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[m_reg_interval]
+            m_iv_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[m_interval]
+            m_reg_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[m_reg_interval]
             if m_reg_sec <= m_iv_sec or (m_reg_sec % m_iv_sec) != 0:
                 raise ConfigError(
                     f"{m_sec}: regime_interval ({m_reg_interval}) must be a strictly larger integer "
@@ -1778,13 +1771,13 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
 
 def with_timeframe_preset(cfg: AgentConfig, preset: TimeframePresetConfig) -> AgentConfig:
     """Return a cloned AgentConfig with timeframe intervals and derived walk-forward bars updated atomically."""
-    if preset.candle_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+    if preset.candle_interval not in KRAKEN_CANDLE_INTERVAL_SECONDS:
         raise ConfigError(f"Unsupported preset candle_interval: {preset.candle_interval!r}")
-    if preset.regime_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+    if preset.regime_interval not in KRAKEN_CANDLE_INTERVAL_SECONDS:
         raise ConfigError(f"Unsupported preset regime_interval: {preset.regime_interval!r}")
 
-    interval_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[preset.candle_interval]
-    regime_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[preset.regime_interval]
+    interval_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[preset.candle_interval]
+    regime_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[preset.regime_interval]
     if preset.mtf_enabled and (regime_sec <= interval_sec or (regime_sec % interval_sec) != 0):
         raise ConfigError(
             f"Preset {preset.label!r}: regime_interval ({preset.regime_interval}) must be a strictly "

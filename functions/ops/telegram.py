@@ -14,8 +14,7 @@ import uuid
 
 import httpx
 
-from adapters.base import Candle, ExchangeAdapter, MarketRules
-from adapters.poloniex import ExchangeAPIError
+from adapters.base import Candle, ExchangeAPIError, ExchangeAdapter, MarketRules
 from config import AgentConfig, ConfigError, TelegramConfig
 from core.executor import execute_flatten
 from core.reconciler import reconcile_state

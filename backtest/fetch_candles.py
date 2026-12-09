@@ -1,4 +1,4 @@
-"""Paginated Poloniex OHLCV candle and market-rules downloader."""
+"""Kraken Pro market-rules and OHLCV candle downloader (via /0/public/Trades aggregation or /0/public/OHLC)."""
 
 from __future__ import annotations
 
@@ -8,17 +8,20 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Sequence
 
-from adapters.base import Candle, MarketRules
-from adapters.poloniex import PoloniexSpotAdapter
+from adapters.base import Candle, MarketRules, TradeTick
+from adapters.kraken import KrakenSpotAdapter
 from config import (
-    POLONIEX_CANDLE_INTERVAL_SECONDS,
+    KRAKEN_CANDLE_INTERVAL_SECONDS,
     REGISTERED_STRATEGIES,
     AgentConfig,
     load_config,
 )
 from core.strategies.registry import build_strategy
+
+
+_CHECKPOINT_PAGE_INTERVAL = 50
 
 
 def candle_to_dict(c: Candle) -> dict[str, object]:
@@ -51,8 +54,162 @@ def _dict_to_candle(d: dict[str, Any]) -> Candle:
     )
 
 
-def fetch_symbol_history(
-    adapter: PoloniexSpotAdapter,
+class CandleAccumulator:
+    """Streaming OHLCV bucket aggregator from ascending trade ticks."""
+
+    def __init__(
+        self,
+        interval_seconds: int,
+        start_time_ms: int,
+        end_time_ms: int,
+        buckets: dict[int, list[Decimal]] | None = None,
+    ) -> None:
+        self.interval_seconds = interval_seconds
+        self.step_ms = interval_seconds * 1000
+        self.start_time_ms = start_time_ms
+        self.end_time_ms = end_time_ms
+        self._buckets: dict[int, list[Decimal]] = buckets if buckets is not None else {}
+
+    def add_tick(self, tick: TradeTick) -> None:
+        """Fold a single trade tick into its aligned UTC candle bucket."""
+        if tick.time_ms < self.start_time_ms or tick.time_ms >= self.end_time_ms:
+            return
+        open_ms = (tick.time_ms // self.step_ms) * self.step_ms
+        quote_vol = tick.price * tick.volume
+        existing = self._buckets.get(open_ms)
+        if existing is None:
+            self._buckets[open_ms] = [
+                tick.price,
+                tick.price,
+                tick.price,
+                tick.price,
+                tick.volume,
+                quote_vol,
+            ]
+        else:
+            if tick.price > existing[1]:
+                existing[1] = tick.price
+            if tick.price < existing[2]:
+                existing[2] = tick.price
+            existing[3] = tick.price
+            existing[4] += tick.volume
+            existing[5] += quote_vol
+
+    def to_candles(self) -> list[Candle]:
+        """Materialize sorted closed Candle objects."""
+        candles: list[Candle] = []
+        for open_ms in sorted(self._buckets):
+            o, h, low, c, vol, qvol = self._buckets[open_ms]
+            candles.append(
+                Candle(
+                    open_time_ms=open_ms,
+                    close_time_ms=open_ms + self.step_ms - 1,
+                    open=o,
+                    high=h,
+                    low=low,
+                    close=c,
+                    volume=vol,
+                    quote_volume=qvol,
+                )
+            )
+        return candles
+
+    def serialize_buckets(self) -> dict[str, list[str]]:
+        """Serialize buckets to JSON-safe strings for resumable checkpoints."""
+        return {str(k): [str(v) for v in vals] for k, vals in self._buckets.items()}
+
+    @classmethod
+    def from_serialized_buckets(
+        cls,
+        interval_seconds: int,
+        start_time_ms: int,
+        end_time_ms: int,
+        raw_buckets: dict[str, list[str]],
+    ) -> CandleAccumulator:
+        """Restore a CandleAccumulator from serialized checkpoint buckets."""
+        parsed = {int(k): [Decimal(x) for x in vals] for k, vals in raw_buckets.items()}
+        return cls(interval_seconds, start_time_ms, end_time_ms, buckets=parsed)
+
+
+def aggregate_trades_to_candles(
+    ticks: Sequence[TradeTick],
+    interval_seconds: int,
+    start_time_ms: int,
+    end_time_ms: int,
+) -> list[Candle]:
+    """Aggregate ascending TradeTick records into closed OHLCV Candles."""
+    acc = CandleAccumulator(interval_seconds, start_time_ms, end_time_ms)
+    for tick in ticks:
+        acc.add_tick(tick)
+    return acc.to_candles()
+
+
+def fetch_symbol_history_from_trades(
+    adapter: KrakenSpotAdapter,
+    symbol: str,
+    interval_windows: dict[str, tuple[int, int, int]],
+    *,
+    checkpoint_path: Path | None = None,
+    checkpoint_every_pages: int = _CHECKPOINT_PAGE_INTERVAL,
+) -> dict[str, list[Candle]]:
+    """Aggregate multi-interval OHLCV candles in a single forward pass over /0/public/Trades."""
+    if not interval_windows:
+        return {}
+
+    min_start_ms = min(w[1] for w in interval_windows.values())
+    max_end_ms = max(w[2] for w in interval_windows.values())
+    cursor_ns = str(min_start_ms * 1_000_000)
+
+    accumulators: dict[str, CandleAccumulator] = {
+        iv: CandleAccumulator(step_sec, iv_start, iv_end)
+        for iv, (step_sec, iv_start, iv_end) in interval_windows.items()
+    }
+
+    if checkpoint_path is not None and checkpoint_path.is_file():
+        ckpt = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        cursor_ns = str(ckpt["cursor_ns"])
+        raw_intervals = ckpt.get("intervals") or {}
+        for iv, (step_sec, iv_start, iv_end) in interval_windows.items():
+            if iv in raw_intervals:
+                accumulators[iv] = CandleAccumulator.from_serialized_buckets(
+                    step_sec, iv_start, iv_end, raw_intervals[iv]
+                )
+        print(f"Resuming {symbol} trades download from checkpoint cursor={cursor_ns}")
+
+    pages = 0
+    while True:
+        ticks, next_ns = adapter.get_trades_page(symbol, since_ns=cursor_ns)
+        if not ticks:
+            break
+        for tick in ticks:
+            if tick.time_ms >= max_end_ms:
+                continue
+            for acc in accumulators.values():
+                acc.add_tick(tick)
+
+        pages += 1
+        reached_end = next_ns == cursor_ns or ticks[-1].time_ms >= max_end_ms
+        cursor_ns = next_ns
+
+        if checkpoint_path is not None and not reached_end and (pages % checkpoint_every_pages == 0):
+            checkpoint_payload = {
+                "symbol": symbol,
+                "cursor_ns": cursor_ns,
+                "intervals": {iv: acc.serialize_buckets() for iv, acc in accumulators.items()},
+            }
+            checkpoint_path.write_text(json.dumps(checkpoint_payload), encoding="utf-8")
+
+        if reached_end:
+            break
+
+    if checkpoint_path is not None and checkpoint_path.is_file():
+        checkpoint_path.unlink()
+
+    return {iv: acc.to_candles() for iv, acc in accumulators.items()}
+
+
+def fetch_symbol_history_ohlc(
+    adapter: KrakenSpotAdapter,
     symbol: str,
     interval: str,
     interval_seconds: int,
@@ -60,30 +217,15 @@ def fetch_symbol_history(
     start_time_ms: int,
     end_time_ms: int,
 ) -> list[Candle]:
-    """Fetch paginated closed candles for a symbol in [start_time_ms, end_time_ms]."""
-    step_ms = interval_seconds * 1000
-    window_ms = candles_per_page * step_ms
-    by_open: dict[int, Candle] = {}
-
-    cursor_ms = start_time_ms
-    while cursor_ms < end_time_ms:
-        page_end_ms = min(end_time_ms, cursor_ms + window_ms)
-        batch = adapter.get_candles(
-            symbol=symbol,
-            interval=interval,
-            limit=candles_per_page,
-            start_time_ms=cursor_ms,
-            end_time_ms=page_end_ms,
-        )
-        for candle in batch:
-            if candle.close_time_ms <= end_time_ms:
-                by_open[candle.open_time_ms] = candle
-        if page_end_ms >= end_time_ms:
-            break
-        # Advance to page_end_ms (deduplicated by open_time_ms) so zero bars are skipped
-        cursor_ms = page_end_ms
-
-    return [by_open[k] for k in sorted(by_open)]
+    """Fetch up to the latest 720 closed candles directly from /0/public/OHLC."""
+    batch = adapter.get_candles(
+        symbol=symbol,
+        interval=interval,
+        limit=candles_per_page,
+        start_time_ms=start_time_ms,
+        end_time_ms=end_time_ms,
+    )
+    return [c for c in batch if c.close_time_ms <= end_time_ms]
 
 
 def count_candle_gaps(candles: list[Candle], interval_seconds: int) -> int:
@@ -96,8 +238,13 @@ def count_candle_gaps(candles: list[Candle], interval_seconds: int) -> int:
     return gaps
 
 
-def download_all(cfg: AgentConfig | None = None, *, include_matrix: bool = False) -> Path:
-    """Download market rules and configured history of candles into the local cache."""
+def download_all(
+    cfg: AgentConfig | None = None,
+    *,
+    include_matrix: bool = False,
+    ohlc_only: bool = False,
+) -> Path:
+    """Download Kraken Pro market rules and OHLCV candles into the local cache."""
     config = cfg or load_config()
     out_dir = Path(config.backtest.candles_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -111,7 +258,28 @@ def download_all(cfg: AgentConfig | None = None, *, include_matrix: bool = False
         for name in REGISTERED_STRATEGIES
     )
 
-    with PoloniexSpotAdapter(config.exchange) as adapter:
+    requested_intervals: list[str] = [config.exchange.candle_interval]
+    if config.strategy.mtf.enabled:
+        requested_intervals.append(config.strategy.mtf.regime_interval)
+    if include_matrix:
+        for preset in config.comparison.timeframe_matrix:
+            requested_intervals.append(preset.candle_interval)
+            if preset.mtf_enabled:
+                requested_intervals.append(preset.regime_interval)
+    unique_intervals = list(dict.fromkeys(requested_intervals))
+
+    interval_windows: dict[str, tuple[int, int, int]] = {}
+    for iv in unique_intervals:
+        iv_step_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[iv]
+        iv_step_ms = iv_step_sec * 1000
+        iv_last_closed_ms = (now_ms // iv_step_ms) * iv_step_ms
+        if iv == config.exchange.candle_interval:
+            iv_start_ms = start_ms
+        else:
+            iv_start_ms = start_ms - (max_warmup * iv_step_ms)
+        interval_windows[iv] = (iv_step_sec, iv_start_ms, iv_last_closed_ms)
+
+    with KrakenSpotAdapter(config.exchange) as adapter:
         rules = adapter.get_market_rules(config.exchange.watchlist)
         rules_payload = {sym: asdict(r) for sym, r in rules.items()}
         for sym_data in rules_payload.values():
@@ -121,64 +289,41 @@ def download_all(cfg: AgentConfig | None = None, *, include_matrix: bool = False
         rules_path = out_dir / "market_rules.json"
         rules_path.write_text(json.dumps(rules_payload, indent=2), encoding="utf-8")
 
-        fetched_intervals: set[str] = set()
         for symbol in config.exchange.watchlist:
-            candles = fetch_symbol_history(
-                adapter=adapter,
-                symbol=symbol,
-                interval=config.exchange.candle_interval,
-                interval_seconds=config.exchange.candle_interval_seconds,
-                candles_per_page=config.exchange.candles_per_page,
-                start_time_ms=start_ms,
-                end_time_ms=last_closed_ms,
-            )
-            gap_count = count_candle_gaps(candles, config.exchange.candle_interval_seconds)
-            candle_path = out_dir / f"{symbol}_{config.exchange.candle_interval}.json"
-            candle_path.write_text(
-                json.dumps([candle_to_dict(c) for c in candles]),
-                encoding="utf-8",
-            )
-            print(f"Saved {len(candles)} candles (gaps={gap_count}) for {symbol} -> {candle_path}")
-        fetched_intervals.add(config.exchange.candle_interval)
-
-        extra_intervals: list[str] = []
-        if config.strategy.mtf.enabled:
-            extra_intervals.append(config.strategy.mtf.regime_interval)
-        if include_matrix:
-            for preset in config.comparison.timeframe_matrix:
-                extra_intervals.append(preset.candle_interval)
-                if preset.mtf_enabled:
-                    extra_intervals.append(preset.regime_interval)
-
-        for iv in dict.fromkeys(extra_intervals):
-            if iv in fetched_intervals:
-                continue
-            iv_step_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[iv]
-            iv_step_ms = iv_step_sec * 1000
-            iv_last_closed_ms = (now_ms // iv_step_ms) * iv_step_ms
-            iv_start_ms = start_ms - (max_warmup * iv_step_ms)
-
-            for symbol in config.exchange.watchlist:
-                iv_candles = fetch_symbol_history(
+            if ohlc_only:
+                by_interval = {
+                    iv: fetch_symbol_history_ohlc(
+                        adapter=adapter,
+                        symbol=symbol,
+                        interval=iv,
+                        interval_seconds=iv_step_sec,
+                        candles_per_page=config.exchange.candles_per_page,
+                        start_time_ms=iv_start_ms,
+                        end_time_ms=iv_end_ms,
+                    )
+                    for iv, (iv_step_sec, iv_start_ms, iv_end_ms) in interval_windows.items()
+                }
+            else:
+                ckpt_path = out_dir / f".{symbol}_trades_checkpoint.json"
+                by_interval = fetch_symbol_history_from_trades(
                     adapter=adapter,
                     symbol=symbol,
-                    interval=iv,
-                    interval_seconds=iv_step_sec,
-                    candles_per_page=config.exchange.candles_per_page,
-                    start_time_ms=iv_start_ms,
-                    end_time_ms=iv_last_closed_ms,
+                    interval_windows=interval_windows,
+                    checkpoint_path=ckpt_path,
                 )
-                iv_gap_count = count_candle_gaps(iv_candles, iv_step_sec)
-                iv_path = out_dir / f"{symbol}_{iv}.json"
-                iv_path.write_text(
-                    json.dumps([candle_to_dict(c) for c in iv_candles]),
+
+            for iv, candles in by_interval.items():
+                iv_step_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[iv]
+                gap_count = count_candle_gaps(candles, iv_step_sec)
+                candle_path = out_dir / f"{symbol}_{iv}.json"
+                candle_path.write_text(
+                    json.dumps([candle_to_dict(c) for c in candles]),
                     encoding="utf-8",
                 )
                 print(
-                    f"Saved {len(iv_candles)} {iv} candles "
-                    f"(gaps={iv_gap_count}) for {symbol} -> {iv_path}"
+                    f"Saved {len(candles)} {iv} candles "
+                    f"(gaps={gap_count}) for {symbol} -> {candle_path}"
                 )
-            fetched_intervals.add(iv)
 
     return out_dir
 
@@ -218,14 +363,21 @@ def load_cached_candles(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download Poloniex OHLCV candles for Stage 1 backtesting.")
+    parser = argparse.ArgumentParser(
+        description="Download Kraken Pro market rules and OHLCV candles for Stage 1 backtesting."
+    )
     parser.add_argument(
         "--matrix",
         action="store_true",
         help="Also download all intervals defined in comparison.timeframe_matrix.",
     )
+    parser.add_argument(
+        "--ohlc-only",
+        action="store_true",
+        help="Use /0/public/OHLC (fast, max 720 recent bars) instead of full /0/public/Trades aggregation.",
+    )
     args = parser.parse_args()
-    download_all(include_matrix=args.matrix)
+    download_all(include_matrix=args.matrix, ohlc_only=args.ohlc_only)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,24 @@ from decimal import Decimal
 from typing import Protocol, Sequence
 
 
+class ExchangeAPIError(RuntimeError):
+    """Raised when the exchange REST API returns an unrecoverable error."""
+
+
+class PrivateWriteBlockedError(ExchangeAPIError):
+    """Raised when a private write operation is attempted while writes are disabled."""
+
+
+@dataclass(frozen=True)
+class TradeTick:
+    """Normalized public trade tick for historical OHLCV aggregation."""
+
+    price: Decimal
+    volume: Decimal
+    time_ms: int
+    side: str
+
+
 def validate_order_side(side: str) -> str:
     """Normalize and validate an order side ('BUY' or 'SELL')."""
     norm_side = side.strip().upper()

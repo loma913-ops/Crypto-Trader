@@ -1,6 +1,6 @@
 # Autonomous Spot Crypto Trading Agent
 
-A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable single-timeframe or multi-timeframe (4-hour regime + 1-hour entry) trend-following strategies (configurable via `config/agent_config.toml`) on Poloniex behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
+A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebase (Cloud Run functions 2nd gen `python313`, local dev Python 3.14) executing pluggable single-timeframe or multi-timeframe (4-hour regime + 1-hour entry) trend-following strategies (configurable via `config/agent_config.toml`) on Kraken Pro behind a portable `ExchangeAdapter`, protected by deterministic risk rails, an on-demand Gemini veto gate, and bidirectional Telegram controls.
 
 ## Table of Contents
 
@@ -14,11 +14,11 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 
 ## 1. Key Features
 
-- **Pluggable Strategy Registry & MTF Mode:** Seven config-selected pure-Python `Decimal` strategies (`custom`, `supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, `ichimoku`, and low-DOF `parabolic_sar` control) with optional composable Multi-Timeframe (MTF) execution (`HOUR_4` regime/exits/ATR stops + `HOUR_1` entry timing).
-- **Portable Exchange Layer:** Isolated `ExchangeAdapter` interface with a full Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private), a conservative Firestore-backed `PaperAdapter` for `SHADOW` mode, and shared `TokenBucketRateLimiter` + `Retry-After` handling.
-- **Fail-Closed LLM Veto Gate:** On-demand `gemini-3.8-flash` (`google-genai`) qualitative filter fed by `defusedxml`-sanitized keyless RSS feeds and Poloniex venue health flags, failing closed on outages or invalid JSON.
-- **Transactional Firestore State & Lockdown:** Native UTC `Timestamp` persistence, optimistic `revision` concurrency, append-only position event ledgers, and deny-all client `firestore.rules`.
-- **Authenticated Telegram Controls:** Secret-token and sender-allowlisted webhook supporting `/status`, `/pause`, `/resume` (with two-step nonce confirmation on financial halts), `/sync`, `/flatten`, `/llm`, and read-only `/health` diagnostics, plus daily `00:00 UTC` heartbeats.
+- **Pluggable Strategy Registry & MTF Mode:** Seven config-selected pure-Python `Decimal` strategies with optional Multi-Timeframe (`HOUR_4` regime + `HOUR_1` entry) execution.
+- **Portable Exchange Layer:** `ExchangeAdapter` protocol backed by a Kraken Pro Spot REST adapter (`HMAC-SHA512`) and an isolated Firestore `PaperAdapter` for `SHADOW` mode.
+- **Fail-Closed LLM Veto Gate:** On-demand `gemini-3.8-flash` qualitative filter evaluating `defusedxml`-sanitized RSS feeds and Kraken venue health flags.
+- **Transactional Firestore State & Lockdown:** Native UTC `Timestamp` persistence, optimistic `revision` concurrency, append-only event ledgers, and deny-all client `firestore.rules`.
+- **Authenticated Telegram Controls:** Secret-token and sender-allowlisted webhook with `/status`, `/pause`, `/resume`, `/sync`, `/flatten`, `/llm`, `/health`, and daily `00:00 UTC` heartbeats.
 - **Fail-Fast Configuration:** Strict TOML config validation (`config/agent_config.toml`) with zero hardcoded parameter fallbacks.
 
 ## 2. Architecture Overview
@@ -40,7 +40,7 @@ flowchart TD
     end
 
     subgraph ADAPTER["ExchangeAdapter Boundary"]
-        POLO["adapters/poloniex.py (Public + HMAC-SHA256 Private)"]
+        KRAKEN["adapters/kraken.py (Public + HMAC-SHA512 Private)"]
         PAPER["adapters/paper.py (Firestore Paper Trading)"]
     end
 
@@ -65,12 +65,12 @@ Crypto-Trader/
 │   ├── config.py                       # Strict TOML config loader & validator (zero hardcoded fallbacks)
 │   ├── requirements.txt                # Production-only exported dependencies for Firebase deploy
 │   ├── adapters/
-│   │   ├── base.py                     # ExchangeAdapter protocol & Decimal models
-│   │   ├── poloniex.py                 # Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private)
+│   │   ├── base.py                     # ExchangeAdapter protocol, exceptions & Decimal models
+│   │   ├── kraken.py                   # Kraken Pro Spot REST adapter (public + HMAC-SHA512 private)
 │   │   └── paper.py                    # Conservative Firestore-backed Shadow PaperAdapter
 │   ├── core/
 │   │   ├── reconciler.py               # Balance sync, dust boundary, cashflow HWM adjustment, stop sync
-│   │   ├── executor.py                 # Trading cycle orchestrator, IOC/Smart Order execution, flatten
+│   │   ├── executor.py                 # Trading cycle orchestrator, IOC/Market/Stop execution, flatten
 │   │   ├── risk.py                     # Position sizing, precision rounding & circuit breakers
 │   │   ├── strategy.py                 # Strategy facade re-exporting registry & contracts
 │   │   └── strategies/                 # Pluggable pure-Python Decimal strategies, MTF coordinator & indicators
@@ -84,7 +84,7 @@ Crypto-Trader/
 │       ├── store.py                    # Transactional Firestore store (native UTC Timestamps, revisions)
 │       └── telegram.py                 # Rate-limited Telegram client & authenticated webhook router
 ├── backtest/
-│   ├── fetch_candles.py                # Paginated OHLCV & /markets downloader (supports --matrix intervals)
+│   ├── fetch_candles.py                # Kraken AssetPairs & single-pass /0/public/Trades OHLCV aggregator (supports --matrix, --ohlc-only)
 │   ├── fetch_research_history.py       # Optional research-only 2019+ multi-cycle historical OHLCV importer
 │   ├── run_backtest.py                 # Active-strategy Stage 1 report (Sharpe, bootstrap, blind WF, regimes)
 │   ├── compare_strategies.py           # Side-by-side 7-strategy comparison & optional cross-timeframe matrix
@@ -93,11 +93,11 @@ Crypto-Trader/
 ├── scripts/
 │   ├── prepare_deploy.py               # Validates config, bundles agent_config.toml, exports requirements.txt
 │   ├── bootstrap_firestore.py          # Explicit idempotent SHADOW mode Firestore seeder
-│   └── verify_poloniex_readonly.py     # Read-only Poloniex private balance & wallet activity verifier
+│   └── verify_kraken_readonly.py       # Read-only Kraken Pro private balance, stop-loss & ledger verifier
 ├── reports/
 │   ├── strategy_backtest_summary.md    # Active strategy validation & Canary feasibility summary
 │   ├── strategy_backtest_trades.md     # Full chronological buy/sell trade log for visual inspection
-│   ├── strategy_comparison.md          # Head-to-head 6-strategy comparison report
+│   ├── strategy_comparison.md          # Head-to-head 7-strategy comparison report
 │   └── optimization_report.md          # Read-only plateau optimization & Holdout verdicts
 ├── tests/                              # Stage 1 + Stage 2 Pytest unit and integration test suite
 ├── firestore.rules                     # Strict backend-only deny-all client SDK security rules
@@ -114,48 +114,48 @@ Crypto-Trader/
 uv sync
 ```
 
-1. Run the full unit and integration test suite:
+2. Run the full unit and integration test suite:
 
 ```powershell
 uv run pytest
 ```
 
-1. Download 2+ years of Poloniex candles (configured by `exchange.candle_interval`, default `HOUR_1`, plus `strategy.mtf.regime_interval` `HOUR_4` when `[strategy.mtf].enabled = true`; pass `--matrix` to include `comparison.timeframe_matrix` intervals) and live `/markets` rules into `data/candles/` (gitignored):
+3. Download live Kraken Pro `/0/public/AssetPairs` rules and aggregate multi-year OHLCV candles from `/0/public/Trades` (configured by `exchange.candle_interval`, default `HOUR_1`, plus `strategy.mtf.regime_interval` `HOUR_4` when `[strategy.mtf].enabled = true`; pass `--matrix` to include `comparison.timeframe_matrix` intervals, or `--ohlc-only` for a fast 720-bar `/0/public/OHLC` snapshot) into `data/candles/` (gitignored, with automatic resumable checkpoints):
 
 ```powershell
 uv run python -m backtest.fetch_candles
 ```
 
-1. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md` and `reports/strategy_backtest_trades.md`, including annualized Sharpe, trade bootstrap p-value, strategy-agnostic blind walk-forward folds, and market-regime breakdown):
+4. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md` and `reports/strategy_backtest_trades.md`, including annualized Sharpe, trade bootstrap p-value, strategy-agnostic blind walk-forward folds, and market-regime breakdown):
 
 ```powershell
 uv run python -m backtest.run_backtest
 ```
 
-1. Compare all registered strategies side-by-side (writes `reports/strategy_comparison.md`; add `--matrix` to evaluate `DAY_1`, `HOUR_4`, and `MTF_4H_1H` robustness):
+5. Compare all registered strategies side-by-side (writes `reports/strategy_comparison.md`; add `--matrix` to evaluate `DAY_1`, `HOUR_4`, and `MTF_4H_1H` robustness):
 
 ```powershell
 uv run python -m backtest.compare_strategies
 ```
 
-1. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`, enforcing Holdout sample-size/Sharpe/bootstrap significance gates and rolling/anchored walk-forward summaries):
+6. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`, enforcing Holdout sample-size/Sharpe/bootstrap significance gates and rolling/anchored walk-forward summaries):
 
 ```powershell
 uv run python -m backtest.optimize_strategies
 ```
 
-1. *(Optional Research-Only Multi-Cycle Validation)* Download `2019+` historical candles into `data/candles_research/` (isolated from Poloniex `data/candles/`) and run overrides with `--candles-dir` and `--watchlist`:
+7. *(Optional Research-Only Multi-Cycle Validation)* Download `2019+` historical candles into `data/candles_research/` (isolated from Kraken `data/candles/`) and run overrides with `--candles-dir` and `--watchlist`:
 
 ```powershell
 uv run python -m backtest.fetch_research_history
-uv run python -m backtest.compare_strategies --candles-dir data/candles_research --watchlist BTC_USDT,ETH_USDT,LINK_USDT --matrix
+uv run python -m backtest.compare_strategies --candles-dir data/candles_research --watchlist BTC_USDC,ETH_USDC,LINK_USDC --matrix
 ```
 
 To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"custom"`, `"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, `"ichimoku"`, or `"parabolic_sar"`).
 
 To switch the trading timeframe across backtesting, comparison, optimization, and live/shadow execution, update `exchange.candle_interval` (default `"HOUR_1"`), `[strategy.mtf]` (`enabled = true`, `regime_interval = "HOUR_4"`, `allow_regime_bar_entry = true`), and `firebase.schedule_cron` (default `"1 * * * *"`) in `config/agent_config.toml`. `candle_interval_seconds`, candle cache filenames, CAGR scaling, cooldown durations, and day-based walk-forward bar counts (`backtest.walk_forward_*_days`) adjust automatically.
 
-An optional cross-asset leader regime gate (`[strategy.common]` `leader_regime_enabled = true`, `leader_regime_symbol = "BTC_USDT"`) requires the leader symbol's higher-timeframe regime to be bullish before opening altcoin positions while never blocking entries on the leader symbol itself.
+An optional cross-asset leader regime gate (`[strategy.common]` `leader_regime_enabled = true`, `leader_regime_symbol = "BTC_USDC"`) requires the leader symbol's higher-timeframe regime to be bullish before opening altcoin positions while never blocking entries on the leader symbol itself.
 
 ## 5. Risk Configuration & Profiles
 
@@ -165,8 +165,8 @@ Position sizing and portfolio circuit breakers are configured under `[risk]` in 
 
 - **`risk_per_trade_pct`:** Maximum share of effective equity risked per trade if the initial `3.0 * ATR(14)` stop-loss is hit (wider stops automatically produce smaller position sizes).
 - **`max_asset_notional_pct`:** Hard cap on the notional size of any single position as a fraction of effective equity.
-- **`min_quote_reserve_pct`:** Minimum share of effective equity kept uninvested in `USDT` (new entries only spend free `USDT` above this reserve, after setting aside estimated entry fees).
-- **`min_notional_buffer_multiplier`:** Safety multiplier above Poloniex's `minAmount` (`1.05` requires at least `$1.05` on a `$1.00` minimum) to avoid orders that become untradable dust after fees or rounding.
+- **`min_quote_reserve_pct`:** Minimum share of effective equity kept uninvested in `USDC` (new entries only spend free `USDC` above this reserve, after setting aside estimated entry fees).
+- **`min_notional_buffer_multiplier`:** Safety multiplier above Kraken Pro's `costmin` (`1.05` requires at least `1.05` quote on a `1.00` minimum) to avoid orders that become untradable dust after fees or rounding.
 - **`max_open_positions`:** Maximum number of concurrent open positions allowed across the portfolio.
 - **`max_total_open_risk_pct`:** Maximum aggregate mark-to-market stop-loss risk across all open positions as a fraction of effective equity (new entries are scaled down or blocked once the portfolio open-risk budget is reached).
 - **`daily_loss_halt_pct`:** Equity drop from the daily baseline that triggers a `FINANCIAL` halt (`HALTED_SOFT`), requiring `/resume confirm <nonce>` in Telegram.
@@ -193,7 +193,7 @@ Copy one of the profiles below into `[risk]` in `config/agent_config.toml` to ad
 
 ## 6. Stage 2 Deployment & Secrets Runbook
 
-Stage 2 deploys to Firebase Blaze (`crypto-trader-bot-drh`) in `europe-west4` (non-US region to avoid Poloniex geo-blocking) with `config/runtime.mode = "SHADOW"`, where `PaperAdapter` runs 100% isolated on virtual equity and private Poloniex writes remain disabled.
+Stage 2 deploys to Firebase Blaze (`crypto-trader-bot-drh`) in `europe-west4` with `config/runtime.mode = "SHADOW"`, where `PaperAdapter` runs 100% isolated on virtual equity (`USDC` quote currency, Kraken Pro Tier 1 `0.80%` taker fee estimate) and private Kraken writes remain disabled.
 
 ### 6.1 Project Infrastructure (Provisioned)
 
@@ -222,7 +222,7 @@ Generate a random `telegram_webhook_secret` locally without writing it to disk:
 uv run python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-When promoting to Stage 3 `CANARY`, add a new version to `EXCHANGE_SECRETS` containing your **withdrawal-disabled** Poloniex Spot API credentials (`poloniex_api_key`, `poloniex_api_secret`).
+When promoting to Stage 3 `CANARY`, create a **withdrawal-disabled** Kraken Pro API key with permissions strictly limited to `Query Funds`, `Query Open Orders & Trades`, `Query Closed Orders & Trades`, `Query Ledger Entries`, `Create & Modify Orders`, and `Cancel & Close Orders`, then add a new version to `EXCHANGE_SECRETS` (`kraken_api_key`, `kraken_api_secret`).
 
 ### 6.3 Bootstrap, Deploy & Register Webhook
 
@@ -232,13 +232,13 @@ When promoting to Stage 3 `CANARY`, add a new version to `EXCHANGE_SECRETS` cont
 uv run python scripts/bootstrap_firestore.py --project crypto-trader-bot-drh
 ```
 
-1. **Option 1: Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
+2. **Option 1: Deploy Firestore rules and Cloud Run functions (2nd gen, `python313`):**
 
 ```powershell
 firebase deploy --only firestore:rules,functions --project crypto-trader-bot-drh
 ```
 
-1. **Option 2: Deploy Cloud Run functions (2nd gen, `python313`):**
+3. **Option 2: Deploy Cloud Run functions (2nd gen, `python313`):**
 
 ```powershell
 firebase deploy --only functions --project crypto-trader-bot-drh
@@ -246,7 +246,7 @@ firebase deploy --only functions --project crypto-trader-bot-drh
 
 (`firebase.json` runs `uv run python scripts/prepare_deploy.py` automatically during `predeploy` to validate `config/agent_config.toml`, bundle `functions/agent_config.toml`, and export `functions/requirements.txt`.)
 
-1. **Register the Telegram Bot webhook** using the deployed `telegram_webhook` HTTPS URL printed by `firebase deploy` and the `telegram_webhook_secret` stored in `OPS_SECRETS`:
+4. **Register the Telegram Bot webhook** using the deployed `telegram_webhook` HTTPS URL printed by `firebase deploy` and the `telegram_webhook_secret` stored in `OPS_SECRETS`:
 
 ```powershell
 curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
@@ -254,19 +254,19 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" `
   -d '{"url":"https://europe-west4-crypto-trader-bot-drh.cloudfunctions.net/telegram_webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>"}'
 ```
 
-1. **Verify live operation:** Send `/status`, `/health`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `firebase.schedule_cron` (default `1 * * * *` UTC for `HOUR_1` entry evaluation).
+5. **Verify live operation:** Send `/status`, `/health`, `/sync`, and `/llm` in Telegram and confirm Cloud Scheduler triggers `trading_cycle` on `firebase.schedule_cron` (default `1 * * * *` UTC for `HOUR_1` entry evaluation).
 
-### 6.4 Pre-Stage 3 Read-Only Poloniex Verification
+### 6.4 Pre-Stage 3 Read-Only Kraken Pro Verification
 
-Before switching `config/runtime.mode` from `"SHADOW"` to `"CANARY"`, verify your withdrawal-disabled Poloniex API key (private order writes are hard-blocked):
+Before switching `config/runtime.mode` from `"SHADOW"` to `"CANARY"`, verify your withdrawal-disabled Kraken Pro API key (private order writes are hard-blocked; requires only `Query Funds`, `Query Open Orders & Trades`, `Query Closed Orders & Trades`, and `Query Ledger Entries`):
 
 ```powershell
-$env:EXCHANGE_SECRETS = '{"poloniex_api_key":"...","poloniex_api_secret":"..."}'
-uv run python scripts/verify_poloniex_readonly.py --days 14
+$env:EXCHANGE_SECRETS = '{"kraken_api_key":"...","kraken_api_secret":"..."}'
+uv run python scripts/verify_kraken_readonly.py --days 14
 ```
 
 ## 7. Roadmap
 
-- **Stage 1 (Complete):** Pluggable 7-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Poloniex public adapter, strategy comparison framework, anti-overfitting Sharpe/bootstrap/walk-forward validation, unit tests, and historical validation.
+- **Stage 1 (Complete):** Pluggable 7-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Kraken Pro public adapter, strategy comparison framework, anti-overfitting Sharpe/bootstrap/walk-forward validation, unit tests, and historical validation.
 - **Stage 2 (Implemented; Pending Live Soak):** Firebase Cloud Functions (2nd gen, `europe-west4`), backend-only Firestore store and `firestore.rules`, `gemini-3.8-flash` veto gate, `defusedxml` RSS/venue health aggregator, conservative `PaperAdapter`, authenticated Telegram webhook, and deploy/bootstrap CLI scripts.
-- **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdt` >= `$50` USDT) graduating to full Live mode.
+- **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdt` >= `$50` USDC) graduating to full Live mode.

@@ -43,8 +43,9 @@ _LATEST_CLOSED_CANDLE_BUFFER = 2
 
 
 def _client_order_id(prefix: str, symbol: str) -> str:
-    clean_sym = symbol.replace("_", "")
-    return f"{prefix}_{clean_sym}_{uuid.uuid4().hex[:10]}"
+    # Kraken free-text cl_ord_id is capped at 18 ASCII characters.
+    clean_prefix = prefix.strip()[:4]
+    return f"{clean_prefix}_{uuid.uuid4().hex[:12]}"
 
 
 def _fee_in_quote(fill: OrderFill, quote_currency: str) -> Decimal:

@@ -143,7 +143,7 @@ def test_paper_market_order_buy_quote_amount_and_sell_base_qty() -> None:
     now = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
     adapter, _ = _setup_paper(now)
 
-    # BUY MARKET interprets quantity as quote USDT amount (Poloniex Spot V3 parity).
+    # BUY MARKET interprets quantity as quote USDC/USDT amount (Kraken Pro viqc parity).
     buy_fill = adapter.place_market_order("BTC_USDT", "BUY", Decimal("100.20"), "mkt_buy")
     expected_qty = Decimal("100.20") / (Decimal("100000") * Decimal("1.002"))
     assert buy_fill.status == "FILLED"

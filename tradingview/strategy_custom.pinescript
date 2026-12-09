@@ -30,7 +30,7 @@ cooldownBar = input.int(3, "Stop-Out Cooldown (4H Bars)", minval=0, group=grpRis
 grpMtf      = "MTF & Leader Gate"
 regimeTf    = input.timeframe("240", "Regime Timeframe (4H)", group=grpMtf)
 useLeader   = input.bool(true, "Enable BTC Leader Regime Gate", group=grpMtf)
-leaderSym   = input.symbol("POLONIEX:BTCUSDT", "Leader Symbol", group=grpMtf)
+leaderSym   = input.symbol("KRAKEN:BTCUSDC", "Leader Symbol", group=grpMtf)
 showTable   = input.bool(true, "Show Regime Status Table", group=grpMtf)
 
 // -----------------------------------------------------------------------------

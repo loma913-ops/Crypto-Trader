@@ -1,7 +1,7 @@
 [project]
 name = "crypto-trader"
 version = "0.1.0"
-description = "Autonomous spot crypto trading agent on Poloniex with deterministic risk rails and on-demand LLM veto gate"
+description = "Autonomous spot crypto trading agent on Kraken Pro with deterministic risk rails and on-demand LLM veto gate"
 readme = "README.md"
 authors = [
     { name = "David Hartman", email = "lm913@live.com" }

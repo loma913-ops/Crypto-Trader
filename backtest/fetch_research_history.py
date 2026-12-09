@@ -15,9 +15,9 @@ from typing import Any, Callable, Sequence
 import httpx
 
 from adapters.base import Candle
-from adapters.poloniex import PoloniexSpotAdapter
+from adapters.kraken import KrakenSpotAdapter
 from backtest.fetch_candles import candle_to_dict, count_candle_gaps
-from config import POLONIEX_CANDLE_INTERVAL_SECONDS, AgentConfig, load_config
+from config import KRAKEN_CANDLE_INTERVAL_SECONDS, AgentConfig, load_config
 from ops.rate_limit import TokenBucketRateLimiter, compute_backoff_delay, parse_retry_after
 
 
@@ -164,14 +164,14 @@ def fetch_research_symbol_history(
 
 
 def ensure_market_rules_parity(cfg: AgentConfig, out_dir: Path) -> Path:
-    """Copy Poloniex market_rules.json from primary cache or fetch live rules for sizing parity."""
+    """Copy Kraken market_rules.json from primary cache or fetch live rules for sizing parity."""
     target_rules = out_dir / "market_rules.json"
     source_rules = Path(cfg.backtest.candles_dir) / "market_rules.json"
     if source_rules.is_file():
         shutil.copy2(source_rules, target_rules)
         return target_rules
 
-    with PoloniexSpotAdapter(cfg.exchange) as adapter:
+    with KrakenSpotAdapter(cfg.exchange) as adapter:
         rules = adapter.get_market_rules(cfg.exchange.watchlist)
         rules_payload = {sym: asdict(r) for sym, r in rules.items()}
         for sym_data in rules_payload.values():
@@ -216,7 +216,7 @@ def download_research_history(
     client = http_client or httpx.Client(timeout=float(rh.request_timeout_seconds))
     try:
         for interval in rh.intervals:
-            step_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[interval]
+            step_sec = KRAKEN_CANDLE_INTERVAL_SECONDS[interval]
             step_ms = step_sec * 1000
             last_closed_ms = (now_ms // step_ms) * step_ms
             for symbol in config.exchange.watchlist:

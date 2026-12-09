@@ -24,7 +24,7 @@ def _news_cfg() -> NewsConfig:
         rate_limit_requests_per_second=10.0,
         rate_limit_burst=10,
         rate_limit_429_cooldown_seconds=2.0,
-        global_keywords=("USDT", "Poloniex"),
+        global_keywords=("USDC", "Kraken"),
         asset_keywords={"BTC": ("BTC", "Bitcoin")},
         feeds=(
             NewsFeedConfig("FeedA", "https://example.com/a.xml"),
@@ -59,7 +59,7 @@ def _llm_cfg() -> LlmConfig:
 
 def _candidate() -> EntryCandidate:
     return EntryCandidate(
-        symbol="BTC_USDT",
+        symbol="BTC_USDC",
         strategy_name="supertrend_rsi",
         close=Decimal("100000"),
         atr_value=Decimal("2000"),
@@ -132,7 +132,7 @@ def test_news_fetcher_429_uses_config_cooldown_and_rejects_unconfigured_asset() 
         rate_limit_requests_per_second=10.0,
         rate_limit_burst=10,
         rate_limit_429_cooldown_seconds=3.5,
-        global_keywords=("USDT", "Poloniex"),
+        global_keywords=("USDC", "Kraken"),
         asset_keywords={"BTC": ("BTC", "Bitcoin")},
         feeds=(
             NewsFeedConfig("FeedA", "https://example.com/a.xml"),

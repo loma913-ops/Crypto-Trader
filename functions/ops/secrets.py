@@ -36,11 +36,11 @@ class OpsSecrets:
 class ExchangeSecrets:
     """Exchange API credentials stored in the EXCHANGE_SECRETS JSON bundle."""
 
-    poloniex_api_key: str
-    poloniex_api_secret: str
+    kraken_api_key: str
+    kraken_api_secret: str
 
     def __repr__(self) -> str:
-        return "ExchangeSecrets(poloniex_api_key='***', poloniex_api_secret='***')"
+        return "ExchangeSecrets(kraken_api_key='***', kraken_api_secret='***')"
 
 
 def _parse_json_bundle(raw_value: str, secret_name: str) -> dict[str, Any]:
@@ -140,6 +140,6 @@ def load_exchange_secrets(
         return None
 
     return ExchangeSecrets(
-        poloniex_api_key=_req_nonempty_str(bundle, secret_name, "poloniex_api_key"),
-        poloniex_api_secret=_req_nonempty_str(bundle, secret_name, "poloniex_api_secret"),
+        kraken_api_key=_req_nonempty_str(bundle, secret_name, "kraken_api_key"),
+        kraken_api_secret=_req_nonempty_str(bundle, secret_name, "kraken_api_secret"),
     )

@@ -21,7 +21,7 @@ from tests.fakes import FakeFirestoreClient
 class _TgMockAdapter:
     def __init__(self, now: datetime) -> None:
         self._now = now
-        self.balances = {"USDT": Balance("USDT", Decimal("300"), Decimal("0")), "BTC": Balance("BTC", Decimal("0.001"), Decimal("0"))}
+        self.balances = {"USDC": Balance("USDC", Decimal("300"), Decimal("0")), "BTC": Balance("BTC", Decimal("0.001"), Decimal("0"))}
         self.sold: list[str] = []
         self.fail_balances = False
         self.degraded_symbols: set[str] = set()
@@ -31,7 +31,7 @@ class _TgMockAdapter:
             s: MarketRules(
                 s,
                 s.split("_")[0],
-                "USDT",
+                "USDC",
                 2,
                 6,
                 Decimal("1"),
@@ -60,7 +60,7 @@ class _TgMockAdapter:
 
     def get_balances(self) -> dict[str, Balance]:
         if self.fail_balances:
-            raise RuntimeError("Invalid Poloniex API signature")
+            raise RuntimeError("Invalid Kraken API signature")
         return dict(self.balances)
 
     def get_wallet_activity(self, start_time_ms: int, end_time_ms: int) -> list[Any]:
@@ -75,8 +75,8 @@ class _TgMockAdapter:
     ) -> OrderFill:
         self.sold.append(symbol)
         self.balances["BTC"] = Balance("BTC", Decimal("0"), Decimal("0"))
-        self.balances["USDT"] = Balance("USDT", Decimal("400"), Decimal("0"))
-        return OrderFill("m1", client_order_id, symbol, side, quantity, Decimal("100000"), Decimal("0.2"), "USDT", "FILLED")
+        self.balances["USDC"] = Balance("USDC", Decimal("400"), Decimal("0"))
+        return OrderFill("m1", client_order_id, symbol, side, quantity, Decimal("100000"), Decimal("0.2"), "USDC", "FILLED")
 
     def cancel_all_open_orders(self, symbols: Sequence[str] | None = None) -> None:
         return None
@@ -102,7 +102,7 @@ def _setup_handler(
     store = FirestoreStore(db, now_fn=lambda: clock[0])
     store.bootstrap_initial_state(
         symbols=cfg.exchange.watchlist,
-        quote_currency="USDT",
+        quote_currency="USDC",
         initial_capital_usdt=Decimal("400.00"),
     )
     ops_secrets = OpsSecrets(
@@ -175,8 +175,8 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
     # Open a BTC position in store matching adapter's 0.001 BTC balance.
     snap = store.load_cycle_snapshot(cfg.exchange.watchlist)
     store.upsert_position_and_event(
-        "BTC_USDT",
-        snap.positions["BTC_USDT"].revision,
+        "BTC_USDC",
+        snap.positions["BTC_USDC"].revision,
         status="OPEN",
         strategy_name="supertrend_rsi",
         qty=Decimal("0.001"),
@@ -192,7 +192,7 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
 
     assert handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/status"))[0] == 200
     assert cfg.strategy.active_strategy in sent[-1][1]
-    assert "BTC_USDT: OPEN" in sent[-1][1]
+    assert "BTC_USDC: OPEN" in sent[-1][1]
 
     # /pause and normal /resume
     handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/pause"))
@@ -215,7 +215,7 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
 
     # /llm
     store.save_llm_decision(
-        LlmDecisionDoc("d1", "supertrend_rsi", "BTC_USDT", "gemini-3.8-flash", "h", "ok=4,failed=0", "{}", [], "APPROVE", [], "All clear.", 100, 20, 120)
+        LlmDecisionDoc("d1", "supertrend_rsi", "BTC_USDC", "gemini-3.8-flash", "h", "ok=4,failed=0", "{}", [], "APPROVE", [], "All clear.", 100, 20, 120)
     )
     handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/llm"))
     assert "LLM Veto Rate" in sent[-1][1]
@@ -226,7 +226,7 @@ def test_telegram_commands_status_pause_resume_sync_flatten_llm() -> None:
     m_flt = re.search(r"/flatten confirm ([0-9a-f]+)", sent[-1][1])
     assert m_flt is not None
     assert handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/flatten confirm {m_flt.group(1)}"))[0] == 200
-    assert adapter.sold == ["BTC_USDT"]
+    assert adapter.sold == ["BTC_USDC"]
     assert store.load_runtime_config().halted is True
 
     # Non-ASCII nonce on /flatten confirm must return clean invalid-nonce reply instead of crashing.
@@ -297,13 +297,13 @@ def test_telegram_health_command_healthy_degraded_unhealthy_and_readonly() -> No
     assert "Health: HEALTHY (SHADOW)" in reply_ok
     assert f"[OK] Runtime: active | {cfg.strategy.active_strategy} (MTF HOUR_4->HOUR_1) | errs=0" in reply_ok
     assert "[OK] Scheduler: last cycle 14m ago (errors=0, 420ms)" in reply_ok
-    assert "[OK] Exchange: Poloniex 4/4 pairs tradable, quote USDT OK" in reply_ok
+    assert "[OK] Exchange: Kraken 4/4 pairs tradable, quote USDC OK" in reply_ok
     assert "[OK] News: 4/4 RSS feeds reachable" in reply_ok
     assert "[OK] LLM: gemini-3.8-flash OK (145ms)" in reply_ok
 
     # 2. DEGRADED state (stale cycle + partial RSS failure + 1 degraded pair)
     clock[0] = clock_cycle + timedelta(hours=3)
-    adapter.degraded_symbols = {"LINK_USDT"}
+    adapter.degraded_symbols = {"LINK_USDC"}
     news_state[0] = NewsFetchResult(
         (),
         ("CoinDesk", "Cointelegraph", "Decrypt"),
@@ -314,7 +314,7 @@ def test_telegram_health_command_healthy_degraded_unhealthy_and_readonly() -> No
     reply_warn = sent[-1][1]
     assert "Health: DEGRADED (SHADOW)" in reply_warn
     assert "[WARN] Scheduler:" in reply_warn
-    assert "[WARN] Exchange: Poloniex 3/4 pairs tradable" in reply_warn
+    assert "[WARN] Exchange: Kraken 3/4 pairs tradable" in reply_warn
     assert "[WARN] News: 3/4 RSS feeds reachable (failed: The Block)" in reply_warn
 
     # 3. UNHEALTHY state (LLM error + CANARY private auth failure)
@@ -331,14 +331,14 @@ def test_telegram_health_command_healthy_degraded_unhealthy_and_readonly() -> No
     handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/health"))
     reply_fail = sent[-1][1]
     assert "Health: UNHEALTHY (CANARY)" in reply_fail
-    assert "[FAIL] Exchange: probe failed (Invalid Poloniex API signature)" in reply_fail
+    assert "[FAIL] Exchange: probe failed (Invalid Kraken API signature)" in reply_fail
     assert "[FAIL] LLM: gemini-3.8-flash FAIL (404 model not found)" in reply_fail
 
 
 def test_telegram_resume_confirm_rechecks_nonce_and_halt_under_lock() -> None:
     clock = [datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)]
     cfg, _, store, adapter, handler, sent = _setup_handler(clock)
-    adapter.balances = {"USDT": Balance("USDT", Decimal("400"), Decimal("0"))}
+    adapter.balances = {"USDC": Balance("USDC", Decimal("400"), Decimal("0"))}
     hdrs = {"x-telegram-bot-api-secret-token": "wh_secret_123"}
 
     snap = store.load_cycle_snapshot(cfg.exchange.watchlist)

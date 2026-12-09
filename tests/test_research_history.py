@@ -102,10 +102,10 @@ def test_download_research_history_writes_schema_compatible_cache_and_rules(tmp_
     (primary_dir / "market_rules.json").write_text(
         json.dumps(
             {
-                "BTC_USDT": {
-                    "symbol": "BTC_USDT",
+                "BTC_USDC": {
+                    "symbol": "BTC_USDC",
                     "base_asset": "BTC",
-                    "quote_asset": "USDT",
+                    "quote_asset": "USDC",
                     "price_scale": 2,
                     "quantity_scale": 6,
                     "min_amount": "1",
@@ -119,7 +119,7 @@ def test_download_research_history_writes_schema_compatible_cache_and_rules(tmp_
 
     test_cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         backtest=replace(
             cfg.backtest,
             candles_dir=str(primary_dir),
@@ -154,8 +154,8 @@ def test_download_research_history_writes_schema_compatible_cache_and_rules(tmp_
 
     assert out == research_dir
     loaded_rules = load_cached_market_rules(research_dir)
-    assert loaded_rules["BTC_USDT"].min_amount == Decimal("1")
-    loaded_candles = load_cached_candles(research_dir, "BTC_USDT", "DAY_1")
+    assert loaded_rules["BTC_USDC"].min_amount == Decimal("1")
+    loaded_candles = load_cached_candles(research_dir, "BTC_USDC", "DAY_1")
     assert len(loaded_candles) == 1
     assert loaded_candles[0].close == Decimal("95000")
 

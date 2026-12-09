@@ -1,4 +1,4 @@
-"""Read-only Poloniex private API & wallet cashflow reconciliation verification CLI."""
+"""Read-only Kraken Pro private API & ledger cashflow reconciliation verification CLI."""
 
 from __future__ import annotations
 
@@ -15,14 +15,14 @@ if str(FUNCTIONS_DIR) not in sys.path:
     sys.path.insert(0, str(FUNCTIONS_DIR))
 
 from adapters.base import split_symbol  # noqa: E402
-from adapters.poloniex import PoloniexSpotAdapter  # noqa: E402
+from adapters.kraken import KrakenSpotAdapter  # noqa: E402
 from config import load_config  # noqa: E402
 from ops.secrets import load_exchange_secrets  # noqa: E402
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Verify read-only Poloniex balances, Smart Orders, and wallet activity HWM delta."
+        description="Verify read-only Kraken Pro balances, open stop-loss orders, and ledger cashflow HWM delta."
     )
     parser.add_argument("--days", type=int, default=7, help="Lookback window in days (default: 7).")
     args = parser.parse_args()
@@ -32,10 +32,10 @@ def main() -> None:
     cfg = load_config(REPO_ROOT / "config" / "agent_config.toml")
     ex_secrets = load_exchange_secrets(cfg.firebase.exchange_secret_name, required=True)
 
-    with PoloniexSpotAdapter(
+    with KrakenSpotAdapter(
         cfg.exchange,
-        api_key=ex_secrets.poloniex_api_key,
-        api_secret=ex_secrets.poloniex_api_secret,
+        api_key=ex_secrets.kraken_api_key,
+        api_secret=ex_secrets.kraken_api_secret,
         allow_private_writes=False,
     ) as adapter:
         rules = adapter.get_market_rules(cfg.exchange.watchlist)
@@ -49,7 +49,7 @@ def main() -> None:
 
         quote = cfg.exchange.quote_currency.upper()
         allowed_assets = {quote, *(split_symbol(s, quote)[0] for s in cfg.exchange.watchlist)}
-        net_cashflow_usdt = Decimal("0")
+        net_cashflow_quote = Decimal("0")
         for act in activities:
             if act.status.upper() != "COMPLETED":
                 continue
@@ -69,19 +69,19 @@ def main() -> None:
                     continue
                 val = act.amount * candles[-1].close
             if act.activity_type == "DEPOSIT":
-                net_cashflow_usdt += val
+                net_cashflow_quote += val
             elif act.activity_type == "WITHDRAWAL":
-                net_cashflow_usdt -= val
+                net_cashflow_quote -= val
 
-        print(f"Poloniex Read-Only Check (allow_private_writes=False, window={args.days}d):")
+        print(f"Kraken Pro Read-Only Check (allow_private_writes=False, window={args.days}d):")
         print(f"  Watchlist markets: {len(rules)}")
         print(f"  Non-zero spot balances: {sum(1 for b in balances.values() if b.total > 0)}")
         for asset, bal in sorted(balances.items()):
             if bal.total > 0:
                 print(f"    {asset}: avail={bal.available}, held={bal.held}")
-        print(f"  Open STOP Smart Orders: {len(open_stops)}")
-        print(f"  Wallet activities returned: {len(activities)}")
-        print(f"  Simulated HWM net external cashflow delta: {net_cashflow_usdt:+.4f} {quote}")
+        print(f"  Open stop-loss orders: {len(open_stops)}")
+        print(f"  Ledger deposit/withdrawal entries returned: {len(activities)}")
+        print(f"  Simulated HWM net external cashflow delta: {net_cashflow_quote:+.4f} {quote}")
 
 
 if __name__ == "__main__":

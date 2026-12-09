@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Sequence
 
-from backtest.fetch_candles import count_candle_gaps, fetch_symbol_history
+from backtest.fetch_candles import count_candle_gaps, fetch_symbol_history_from_trades
 from backtest.run_backtest import (
     SimulatedTrade,
     apply_cli_overrides,
@@ -18,32 +18,31 @@ from backtest.run_backtest import (
     run_simulation,
 )
 import pytest
-from adapters.base import Candle, MarketRules
+from adapters.base import Candle, MarketRules, TradeTick
 from config import load_config
 from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
 
 
 class _StubAdapter:
-    """Stub adapter returning synthetic contiguous candles across pages."""
+    """Stub adapter returning synthetic ascending trade ticks across pages."""
 
-    def __init__(self, all_candles: list[Candle]) -> None:
-        self._candles = all_candles
+    def __init__(self, all_ticks: list[TradeTick], page_size: int = 25) -> None:
+        self._ticks = all_ticks
+        self._page_size = page_size
 
-    def get_candles(
+    def get_trades_page(
         self,
         symbol: str,
-        interval: str,
-        limit: int,
-        start_time_ms: int | None = None,
-        end_time_ms: int | None = None,
-    ) -> list[Candle]:
-        out = [
-            c
-            for c in self._candles
-            if (start_time_ms is None or c.open_time_ms >= start_time_ms)
-            and (end_time_ms is None or c.open_time_ms < end_time_ms)
-        ]
-        return out[:limit]
+        *,
+        since_ns: str | None = None,
+    ) -> tuple[list[TradeTick], str]:
+        since_ms = int(since_ns) // 1_000_000 if since_ns is not None else 0
+        eligible = [t for t in self._ticks if t.time_ms >= since_ms]
+        page = eligible[: self._page_size]
+        if not page:
+            return [], since_ns or "0"
+        next_ns = str((page[-1].time_ms + 1) * 1_000_000)
+        return page, next_ns
 
 
 class _OneShotStrategy:
@@ -132,17 +131,17 @@ def _c(idx: int, o: str, h: str, l: str, c: str, step: int = 3_600_000) -> Candl
 
 def test_fetch_symbol_history_has_zero_pagination_gaps() -> None:
     step_ms = 3_600_000
-    full_series = [_c(i, "100", "101", "99", "100", step=step_ms) for i in range(120)]
-    adapter = _StubAdapter(full_series)
-    fetched = fetch_symbol_history(
+    ticks = [
+        TradeTick(Decimal("100"), Decimal("10"), i * step_ms + 1000, "b")
+        for i in range(120)
+    ]
+    adapter = _StubAdapter(ticks, page_size=25)
+    by_iv = fetch_symbol_history_from_trades(
         adapter=adapter,  # type: ignore[arg-type]
-        symbol="BTC_USDT",
-        interval="HOUR_1",
-        interval_seconds=3600,
-        candles_per_page=25,
-        start_time_ms=0,
-        end_time_ms=120 * step_ms,
+        symbol="BTC_USDC",
+        interval_windows={"HOUR_1": (3600, 0, 120 * step_ms)},
     )
+    fetched = by_iv["HOUR_1"]
     assert len(fetched) == 120
     assert count_candle_gaps(fetched, 3600) == 0
 
@@ -151,15 +150,15 @@ def test_next_bar_open_fill_and_same_bar_whipsaw_stop() -> None:
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
         backtest=replace(cfg.backtest, taker_fee_pct=Decimal("0.002"), slippage_pct=Decimal("0.002")),
     )
     rules = {
-        "BTC_USDT": MarketRules(
-            symbol="BTC_USDT",
+        "BTC_USDC": MarketRules(
+            symbol="BTC_USDC",
             base_asset="BTC",
-            quote_asset="USDT",
+            quote_asset="USDC",
             price_scale=2,
             quantity_scale=4,
             min_amount=Decimal("1"),
@@ -170,7 +169,7 @@ def test_next_bar_open_fill_and_same_bar_whipsaw_stop() -> None:
     # Bar 1 closes at 100 (signal fires). Bar 2 opens at 110 (entry MUST fill at 110 * 1.002, not 100),
     # then drops intrabar to low=90 hitting stop=95 on the same bar!
     candles = {
-        "BTC_USDT": [
+        "BTC_USDC": [
             _c(0, "100", "101", "99", "100"),
             _c(1, "100", "101", "99", "100"),
             _c(2, "110", "111", "90", "105"),
@@ -200,15 +199,15 @@ def test_end_of_window_deducts_liquidation_fee_and_slippage() -> None:
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
         backtest=replace(cfg.backtest, taker_fee_pct=Decimal("0.01"), slippage_pct=Decimal("0.01")),
     )
     rules = {
-        "BTC_USDT": MarketRules(
-            symbol="BTC_USDT",
+        "BTC_USDC": MarketRules(
+            symbol="BTC_USDC",
             base_asset="BTC",
-            quote_asset="USDT",
+            quote_asset="USDC",
             price_scale=2,
             quantity_scale=4,
             min_amount=Decimal("1"),
@@ -219,7 +218,7 @@ def test_end_of_window_deducts_liquidation_fee_and_slippage() -> None:
     # Flat 100 price throughout: entry at bar 2 open=100, still open at bar 2 close=100.
     # Final net-liquidation equity must reflect BOTH entry and exit fees + slippage (< 400).
     candles = {
-        "BTC_USDT": [
+        "BTC_USDC": [
             _c(0, "100", "100", "100", "100"),
             _c(1, "100", "100", "100", "100"),
             _c(2, "100", "100", "100", "100"),
@@ -276,7 +275,7 @@ def test_format_trades_report_includes_closed_and_open_trades(tmp_path: Path) ->
     cfg = load_config()
     cfg = replace(
         cfg,
-        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",)),
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
         strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
         backtest=replace(
             cfg.backtest,
@@ -286,10 +285,10 @@ def test_format_trades_report_includes_closed_and_open_trades(tmp_path: Path) ->
         ),
     )
     rules = {
-        "BTC_USDT": MarketRules(
-            symbol="BTC_USDT",
+        "BTC_USDC": MarketRules(
+            symbol="BTC_USDC",
             base_asset="BTC",
-            quote_asset="USDT",
+            quote_asset="USDC",
             price_scale=2,
             quantity_scale=4,
             min_amount=Decimal("1"),
@@ -298,7 +297,7 @@ def test_format_trades_report_includes_closed_and_open_trades(tmp_path: Path) ->
         )
     }
     candles = {
-        "BTC_USDT": [
+        "BTC_USDC": [
             _c(0, "100", "101", "99", "100"),
             _c(1, "100", "101", "99", "100"),
             _c(2, "110", "111", "90", "105"),
@@ -323,10 +322,10 @@ def test_format_trades_report_includes_closed_and_open_trades(tmp_path: Path) ->
     )
     assert "# Backtest Buy/Sell Trade Log" in md
     assert "## 1. Per-Symbol Summary" in md
-    assert "| `BTC_USDT` | 1 | 0.0% |" in md
+    assert "| `BTC_USDC` | 1 | 0.0% |" in md
     assert "| **Total** | **1** | **0.0%** | N/A |" in md
     assert "## 2. Closed Buy/Sell Trades" in md
-    assert "| 1 | `BTC_USDT` | 1970-01-01 02:00 |" in md
+    assert "| 1 | `BTC_USDC` | 1970-01-01 02:00 |" in md
     assert "`STOP_TRIGGERED`" in md
     assert "## 3. Open Positions at End of Window" in md
 
@@ -375,11 +374,11 @@ def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
 
     # CLI overrides & leader_regime_symbol validation
     cfg = load_config()
-    over = apply_cli_overrides(cfg, candles_dir="data/candles_research", watchlist_csv="BTC_USDT,ETH_USDT")
+    over = apply_cli_overrides(cfg, candles_dir="data/candles_research", watchlist_csv="BTC_USDC,ETH_USDC")
     assert over.backtest.candles_dir == "data/candles_research"
-    assert over.exchange.watchlist == ("BTC_USDT", "ETH_USDT")
+    assert over.exchange.watchlist == ("BTC_USDC", "ETH_USDC")
     with pytest.raises(ValueError, match="leader_regime_enabled"):
-        apply_cli_overrides(cfg, watchlist_csv="ETH_USDT,SOL_USDT")
+        apply_cli_overrides(cfg, watchlist_csv="ETH_USDC,SOL_USDC")
 
     # Regime breakdown classifies BULL (> +20%) and BEAR (< -20%) segments cleanly
     cfg_seg = replace(

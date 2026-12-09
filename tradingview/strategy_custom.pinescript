@@ -1,0 +1,165 @@
+//@version=6
+indicator("Crypto-Trader [strategy.custom] MTF Visualizer", overlay=true, max_labels_count=500)
+
+// -----------------------------------------------------------------------------
+// 1. Inputs (Mirrors config/agent_config.toml [strategy.custom] & [strategy.common])
+// -----------------------------------------------------------------------------
+grpCore     = "Custom Strategy Parameters"
+trendEmaLen = input.int(200, "Trend EMA Period", minval=2, group=grpCore)
+stAtrLen    = input.int(14, "Supertrend ATR Period", minval=2, group=grpCore)
+stMult      = input.float(4.0, "Supertrend Multiplier", minval=0.5, step=0.1, group=grpCore)
+rsiLen      = input.int(14, "RSI Period", minval=2, group=grpCore)
+rsiMin      = input.float(45.0, "RSI Min", minval=0.0, maxval=100.0, group=grpCore)
+rsiMax      = input.float(80.0, "RSI Max", minval=0.0, maxval=100.0, group=grpCore)
+adxLen      = input.int(14, "ADX / DI Period", minval=2, group=grpCore)
+adxMin      = input.float(21.0, "4H ADX Min", minval=0.0, maxval=100.0, group=grpCore)
+reqDiBull   = input.bool(true, "Require 4H +DI > -DI", group=grpCore)
+reqFresh    = input.bool(true, "Require Fresh Supertrend Flip", group=grpCore)
+
+grpRisk     = "Stops & Trailing Ratchet"
+commonAtr   = input.int(14, "Stop ATR Period", minval=2, group=grpRisk)
+initAtrMult = input.float(3.0, "Initial Stop ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
+trailMult   = input.float(4.5, "Trailing Ratchet ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
+ratchetMin  = input.float(0.005, "Min Ratchet Step (%)", minval=0.0, step=0.001, group=grpRisk)
+cooldownBar = input.int(3, "Stop-Out Cooldown (4H Bars)", minval=0, group=grpRisk)
+
+grpMtf      = "MTF & Leader Gate"
+regimeTf    = input.timeframe("240", "Regime Timeframe (4H)", group=grpMtf)
+useLeader   = input.bool(true, "Enable BTC Leader Regime Gate", group=grpMtf)
+leaderSym   = input.symbol("POLONIEX:BTCUSDT", "Leader Symbol", group=grpMtf)
+showTable   = input.bool(true, "Show Regime Status Table", group=grpMtf)
+
+// -----------------------------------------------------------------------------
+// 2. Helper Functions (TV ta.supertrend dir: -1 = Bullish, +1 = Bearish)
+// -----------------------------------------------------------------------------
+f_calc_signals() =>
+    ema200 = ta.ema(close, trendEmaLen)
+    [stLine, stDir] = ta.supertrend(stMult, stAtrLen)
+    rsiVal = ta.rsi(close, rsiLen)
+    [diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+    stopAtr = ta.atr(commonAtr)
+    isBullRegime = (stDir < 0) and (close > ema200) and (adxVal >= adxMin) and (not reqDiBull or diPlus > diMinus)
+    freshBullFlip = (stDir < 0) and (not reqFresh or stDir[1] > 0)
+    isEntry = freshBullFlip and (close > ema200) and (rsiVal >= rsiMin and rsiVal <= rsiMax)
+    isBearFlip = (stDir > 0)
+    [close, ema200, stLine, stDir, rsiVal, adxVal, diPlus, diMinus, stopAtr, isBullRegime, isEntry, isBearFlip]
+
+f_calc_signals_prev() =>
+    [c, ema200, stLine, stDir, rsiVal, adxVal, diPlus, diMinus, stopAtr, isBullRegime, isEntry, isBearFlip] = f_calc_signals()
+    [c[1], ema200[1], stLine[1], stDir[1], rsiVal[1], adxVal[1], diPlus[1], diMinus[1], stopAtr[1], isBullRegime[1], isEntry[1], isBearFlip[1]]
+
+// Current chart timeframe (1H)
+[c1, ema1, stLine1, stDir1, rsi1, adx1, dip1, dim1, atr1, _, entry1, _] = f_calc_signals()
+
+// Strictly closed higher-timeframe (4H) regime & values (non-repainting)
+[c4, ema4, stLine4, stDir4, rsi4, adx4, dip4, dim4, atr4, bullRegime4, entry4, bearFlip4] = request.security(
+    syminfo.tickerid,
+    regimeTf,
+    f_calc_signals_prev(),
+    gaps=barmerge.gaps_off,
+    lookahead=barmerge.lookahead_on
+)
+
+// Strictly closed BTC Leader 4H regime (non-repainting)
+[_, _, _, _, _, _, _, _, _, leaderBull4, _, _] = request.security(
+    leaderSym,
+    regimeTf,
+    f_calc_signals_prev(),
+    gaps=barmerge.gaps_off,
+    lookahead=barmerge.lookahead_on
+)
+
+isLeaderAsset = str.contains(str.upper(syminfo.ticker), "BTC")
+leaderAllowed = (not useLeader) or isLeaderAsset or leaderBull4
+regimeReady   = bullRegime4 and leaderAllowed
+
+// Detect new closed 4H bar on lower timeframe
+htfTime = request.security(syminfo.tickerid, regimeTf, time[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+isNewHtfClose = ta.change(htfTime) != 0
+
+// -----------------------------------------------------------------------------
+// 3. Simulated Position, Trailing Ratchet & Cooldown State (Visual Tracking)
+// -----------------------------------------------------------------------------
+var bool inPos       = false
+var float entryPx    = na
+var float stopPx     = na
+var int cooldownLeft = 0
+
+if isNewHtfClose and cooldownLeft > 0
+    cooldownLeft := math.max(0, cooldownLeft - 1)
+
+// Check intrabar stop-out first
+stoppedOut = false
+if inPos and not na(stopPx) and low <= stopPx
+    stoppedOut := true
+    inPos := false
+    entryPx := na
+    stopPx := na
+    cooldownLeft := cooldownBar
+
+// Check 4H bearish Supertrend exit or 4.5*ATR ratchet on 4H closes
+trendExited = false
+if inPos and not stoppedOut and isNewHtfClose
+    if bearFlip4
+        trendExited := true
+        inPos := false
+        entryPx := na
+        stopPx := na
+    else if not na(atr4) and atr4 > 0
+        candStop = c4 - (trailMult * atr4)
+        if candStop > stopPx and (candStop - stopPx) >= (stopPx * ratchetMin)
+            stopPx := candStop
+
+// Evaluate Entry (4H close flip first, else 1H flip inside bullish 4H regime)
+validRegimeEntry = isNewHtfClose and entry4
+validEntryTf     = entry1
+rawBuySignal     = (not inPos) and (cooldownLeft == 0) and regimeReady and (validRegimeEntry or validEntryTf) and (not na(atr4) and atr4 > 0)
+
+if rawBuySignal and barstate.isconfirmed
+    inPos := true
+    entryPx := close
+    stopPx := close - (initAtrMult * atr4)
+
+// -----------------------------------------------------------------------------
+// 4. Visual Plots & Labels
+// -----------------------------------------------------------------------------
+plot(ema1, "1H EMA 200", color=color.new(color.orange, 40), linewidth=1)
+plot(ema4, "4H EMA 200", color=color.new(color.orange, 0), linewidth=2, style=plot.style_stepline)
+
+stColor = stDir4 < 0 ? color.new(color.teal, 0) : color.new(color.red, 0)
+plot(stLine4, "4H Supertrend (14, 4.0)", color=stColor, linewidth=2, style=plot.style_stepline)
+
+plot(inPos ? stopPx : na, "Active Trailing Stop (3.0 / 4.5 ATR)", color=color.new(color.fuchsia, 0), linewidth=2, style=plot.style_linebr)
+
+bgcolor(regimeReady ? color.new(color.teal, 92) : na, title="Authorized Bullish Regime")
+
+plotshape(rawBuySignal and barstate.isconfirmed, title="BUY Signal", text="BUY", style=shape.labelup, location=location.belowbar, color=color.teal, textcolor=color.white, size=size.small)
+plotshape(trendExited, title="Trend Exit (4H ST Flip)", text="EXIT", style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, size=size.small)
+plotshape(stoppedOut, title="Stop Triggered", text="STOP", style=shape.labelup, location=location.belowbar, color=color.red, textcolor=color.white, size=size.small)
+
+// -----------------------------------------------------------------------------
+// 5. Status Dashboard
+// -----------------------------------------------------------------------------
+if showTable and barstate.islast
+    var tbl = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 20), border_width=1, border_color=color.gray)
+    table.cell(tbl, 0, 0, "Metric", text_color=color.white, text_size=size.small)
+    table.cell(tbl, 1, 0, "State", text_color=color.white, text_size=size.small)
+
+    table.cell(tbl, 0, 1, "4H Close > EMA200", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 1, c4 > ema4 ? "YES" : "NO", text_color=c4 > ema4 ? color.lime : color.red, text_size=size.small)
+
+    table.cell(tbl, 0, 2, "4H Supertrend(4.0)", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 2, stDir4 < 0 ? "BULL" : "BEAR", text_color=stDir4 < 0 ? color.lime : color.red, text_size=size.small)
+
+    table.cell(tbl, 0, 3, "4H ADX >= " + str.tostring(adxMin), text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 3, str.tostring(adx4, "#.1"), text_color=adx4 >= adxMin ? color.lime : color.orange, text_size=size.small)
+
+    table.cell(tbl, 0, 4, "4H +DI > -DI", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 4, dip4 > dim4 ? "YES" : "NO", text_color=dip4 > dim4 ? color.lime : color.red, text_size=size.small)
+
+    table.cell(tbl, 0, 5, "BTC 4H Leader Gate", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 1, 5, leaderAllowed ? "PASS" : "BLOCK", text_color=leaderAllowed ? color.lime : color.red, text_size=size.small)
+
+    table.cell(tbl, 0, 6, "1H RSI (" + str.tostring(rsiMin, "#") + "-" + str.tostring(rsiMax, "#") + ")", text_color=color.silver, text_size=size.small)
+    rsiOk = rsi1 >= rsiMin and rsi1 <= rsiMax
+    table.cell(tbl, 1, 6, str.tostring(rsi1, "#.1"), text_color=rsiOk ? color.lime : color.orange, text_size=size.small)

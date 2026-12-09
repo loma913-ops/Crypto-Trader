@@ -1,6 +1,6 @@
 # Stage 1 Validation & Feasibility Summary
 
-- **Generated:** 2026-12-09 12:57 UTC
+- **Generated:** 2026-12-09 13:13 UTC
 - **Active Strategy:** `custom`
 - **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation
@@ -25,32 +25,32 @@
 | Metric | Value |
 | --- | --- |
 | Initial Capital | $400.00 |
-| Final Net-Liquidation Equity | $468.64 |
-| Total Return | +17.16% (vs. Equal-Weight B&H -35.54%) |
-| CAGR | +7.39% |
-| Max Drawdown | 10.88% (vs. Equal-Weight B&H 71.88%) |
-| Calmar Ratio | 0.68 |
-| Total Closed Trades | 56 (Open at end: 0) |
-| Win Rate | 39.3% |
-| Profit Factor | 1.74 |
-| Expectancy | $+1.23 / trade |
-| Closed PnL / Top-3 Trades / Excl. Top-3 | $+68.64 / $+63.70 / $+4.94 |
+| Final Net-Liquidation Equity | $491.91 |
+| Total Return | +22.98% (vs. Equal-Weight B&H -35.54%) |
+| CAGR | +9.75% |
+| Max Drawdown | 7.41% (vs. Equal-Weight B&H 71.88%) |
+| Calmar Ratio | 1.32 |
+| Total Closed Trades | 43 (Open at end: 0) |
+| Win Rate | 46.5% |
+| Profit Factor | 2.34 |
+| Expectancy | $+2.14 / trade |
+| Closed PnL / Top-3 Trades / Excl. Top-3 | $+91.91 / $+64.46 / $+27.45 |
 | Live Circuit-Breaker Breaches (Daily 5% / DD 20%) | 0 / 0 |
-| Trades by Symbol | {'BTC_USDT': 26, 'ETH_USDT': 13, 'SOL_USDT': 8, 'LINK_USDT': 9} |
+| Trades by Symbol | {'BTC_USDT': 18, 'ETH_USDT': 9, 'SOL_USDT': 8, 'LINK_USDT': 8} |
 | Skipped (< minAmount) | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} |
-| Skipped (Reserve / Portfolio Risk Cap) | 0 / 20 |
+| Skipped (Reserve / Portfolio Risk Cap) | 0 / 13 |
 | Full Buy/Sell Trade Log | `reports/strategy_backtest_trades.md` |
 
 ## 3. `minAmount` & Canary Capital Feasibility (USDT)
 
 | Capital (USDT) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |
 | --- | --- | --- | --- | --- |
-| $50 | 56 | 2 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 1} | +15.67% |
-| $100 | 56 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +16.96% |
-| $150 | 56 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +16.96% |
-| $200 | 56 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +16.96% |
-| $300 | 56 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +16.96% |
-| $400 | 56 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +17.16% |
-| $450 | 56 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +17.16% |
+| $50 | 41 | 3 | {'BTC_USDT': 0, 'ETH_USDT': 1, 'SOL_USDT': 2, 'LINK_USDT': 0} | +22.75% |
+| $100 | 42 | 2 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 2, 'LINK_USDT': 0} | +22.72% |
+| $150 | 43 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +22.77% |
+| $200 | 43 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +22.77% |
+| $300 | 43 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +22.77% |
+| $400 | 43 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +22.98% |
+| $450 | 43 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +22.97% |
 
 **Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdt` (zero `minAmount` skips): `$400`.

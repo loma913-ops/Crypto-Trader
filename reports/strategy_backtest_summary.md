@@ -1,6 +1,6 @@
 # Stage 1 Validation & Feasibility Summary
 
-- **Generated:** 2026-12-09 15:14 UTC
+- **Generated:** 2026-12-09 15:22 UTC
 - **Active Strategy:** `custom`
 - **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), same-bar entry stop checks, net-liquidation end valuation
@@ -8,7 +8,7 @@
 - **Watchlist:** BTC_USDT, ETH_USDT, SOL_USDT, LINK_USDT
 - **Cost Assumptions:** Taker fee `0.20%` + Slippage `0.20%` per leg
 - **Shared Stop/Cooldown Config:** ATR `14` x `3.0`, Cooldown `3` HOUR_4 bars, LeaderGate `BTC_USDT Regime`
-- **Active Risk Config:** Risk/Trade `1.00%`, Max Asset `25%`, Min Reserve `15%`, MaxPos `3`, MaxOpenRisk `2.50%`, DD Halt `20%`
+- **Active Risk Config:** Risk/Trade `2.00%`, Max Asset `35%`, Min Reserve `10%`, MaxPos `3`, MaxOpenRisk `4.50%`, DD Halt `25%`
 
 ## 1. Live Poloniex Market Rules & Buy-and-Hold Benchmark
 
@@ -25,68 +25,67 @@
 | Metric | Value |
 | --- | --- |
 | Initial Capital | $400.00 |
-| Final Net-Liquidation Equity | $513.40 |
-| Total Return | +28.35% (vs. Equal-Weight B&H -35.54%) |
-| CAGR | +11.89% |
-| Max Drawdown | 6.35% (vs. Equal-Weight B&H 71.88%) |
-| Calmar Ratio | 1.87 |
-| Annualized Sharpe Ratio | 1.17 |
-| Bootstrap p-Value (1000 resamples) | 0.0140 |
-| Total Closed Trades | 50 (Open at end: 0) |
-| Win Rate | 44.0% |
-| Profit Factor | 2.30 |
-| Expectancy | $+2.27 / trade |
-| Closed PnL / Top-3 Trades / Excl. Top-3 | $+113.40 / $+68.42 / $+44.97 |
-| Live Circuit-Breaker Breaches (Daily 5% / DD 20%) | 0 / 0 |
-| Trades by Symbol | {'BTC_USDT': 20, 'ETH_USDT': 9, 'SOL_USDT': 11, 'LINK_USDT': 10} |
-| Skipped (< minAmount) | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} |
-| Skipped (Reserve / Portfolio Risk Cap) | 0 / 10 |
+| Final Net-Liquidation Equity | $614.91 |
+| Total Return | +53.73% (vs. Equal-Weight B&H -35.54%) |
+| CAGR | +21.35% |
+| Max Drawdown | 11.06% (vs. Equal-Weight B&H 71.88%) |
+| Calmar Ratio | 1.93 |
+| Annualized Sharpe Ratio | 1.23 |
+| Bootstrap p-Value (1000 resamples) | 0.0050 |
+| Total Closed Trades | 51 (Open at end: 0) |
+| Win Rate | 47.1% |
+| Profit Factor | 2.38 |
+| Expectancy | $+4.21 / trade |
+| Closed PnL / Top-3 Trades / Excl. Top-3 | $+214.91 / $+111.46 / $+103.45 |
+| Live Circuit-Breaker Breaches (Daily 8% / DD 25%) | 0 / 0 |
+| Trades by Symbol | {'BTC_USDT': 20, 'ETH_USDT': 9, 'SOL_USDT': 11, 'LINK_USDT': 11} |
+| Skipped (< minAmount) | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} |
+| Skipped (Reserve / Portfolio Risk Cap) | 0 / 6 |
 | Full Buy/Sell Trade Log | `reports/strategy_backtest_trades.md` |
 
 ## 3. True Blind Walk-Forward Validation (Rolling, 180d Train -> 90d Unseen Test, Step 90d)
 
 | Fold | Unseen Test Period (UTC) | Train-Selected Plateau | Train Return | Blind OOS Return | Blind OOS MaxDD | Blind OOS Sharpe | Trades | PF |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Fold 1 | 2025-03-17 to 2025-06-15 | `t_ema=150, st=4.0, adx>=21, trail=4.0` | +8.47% | +0.48% | 3.37% | 0.25 | 9 | 1.15 |
-| Fold 2 | 2025-06-15 to 2025-09-13 | `t_ema=200, st=4.0, adx>=21, trail=5.0` | +4.13% | +6.55% | 3.33% | 2.87 | 5 | 4.74 |
-| Fold 3 | 2025-09-13 to 2025-12-12 | `t_ema=200, st=4.0, adx>=21, trail=5.0` | +12.67% | +0.97% | 2.14% | 0.81 | 3 | 2.21 |
-| Fold 4 | 2025-12-12 to 2026-03-12 | `t_ema=200, st=4.0, adx>=21, trail=4.0` | +6.45% | +0.00% | 0.00% | 0.00 | 0 | 0.00 |
-| Fold 5 | 2026-03-12 to 2026-06-10 | `baseline (fallback)` | +0.97% | -0.71% | 4.66% | -0.17 | 9 | 0.79 |
-| Fold 6 | 2026-06-10 to 2026-09-08 | `t_ema=150, st=4.0, adx>=21, trail=4.0` | +0.90% | +0.62% | 3.08% | 0.34 | 7 | 1.14 |
-| Fold 7 | 2026-09-08 to 2026-12-07 | `t_ema=150, st=3.0, adx>=15, trail=4.5` | +7.12% | -6.05% | 8.39% | -2.67 | 11 | 0.16 |
+| Fold 1 | 2025-03-17 to 2025-06-15 | `t_ema=150, st=4.0, adx>=21, trail=4.0` | +16.00% | +0.19% | 6.56% | 0.13 | 9 | 1.03 |
+| Fold 2 | 2025-06-15 to 2025-09-13 | `t_ema=200, st=4.0, adx>=21, trail=5.0` | +5.09% | +13.33% | 5.21% | 3.20 | 5 | 6.49 |
+| Fold 3 | 2025-09-13 to 2025-12-12 | `t_ema=200, st=4.0, adx>=18, trail=4.5` | +23.93% | -0.94% | 3.78% | -0.34 | 4 | 0.72 |
+| Fold 4 | 2025-12-12 to 2026-03-12 | `t_ema=200, st=4.0, adx>=21, trail=4.5` | +12.44% | +0.00% | 0.00% | 0.00 | 0 | 0.00 |
+| Fold 5 | 2026-03-12 to 2026-06-10 | `baseline (fallback)` | +1.30% | -0.73% | 8.41% | -0.05 | 10 | 0.86 |
+| Fold 6 | 2026-06-10 to 2026-09-08 | `t_ema=150, st=4.0, adx>=21, trail=4.0` | +2.18% | -0.38% | 5.18% | -0.05 | 7 | 0.95 |
+| Fold 7 | 2026-09-08 to 2026-12-07 | `t_ema=200, st=4.0, adx>=21, trail=4.0` | +4.82% | +4.14% | 4.62% | 1.22 | 4 | 3.69 |
 
-**Blind Walk-Forward Compounded OOS Return:** `+1.46%` | **Positive Folds:** `4/7` (57%) | **Avg OOS Sharpe:** `0.20` | **Baseline Fallbacks:** `1`.
+**Blind Walk-Forward Compounded OOS Return:** `+15.83%` | **Positive Folds:** `3/7` (43%) | **Avg OOS Sharpe:** `0.59` | **Baseline Fallbacks:** `1`.
 
 ## 4. Market-Regime Performance Breakdown (180-Day Segments; Bull >= +20%, Bear <= -20%)
 
 | Segment | Period (UTC) | Regime | Benchmark B&H | Strategy Return | MaxDD | Sharpe | Trades | PF |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Seg 1 | 2024-09-18 to 2025-03-17 | **BULL** | `BTC_USDT` +39.44% | +8.85% | 4.46% | 1.55 | 14 | 2.63 |
-| Seg 2 | 2025-03-17 to 2025-09-13 | **BULL** | `BTC_USDT` +38.10% | +13.22% | 6.35% | 1.98 | 14 | 3.06 |
-| Seg 3 | 2025-09-13 to 2026-03-12 | **BEAR** | `BTC_USDT` -39.47% | +0.97% | 2.14% | 0.58 | 3 | 2.21 |
-| Seg 4 | 2026-03-12 to 2026-09-08 | **SIDEWAYS** | `BTC_USDT` +11.86% | +2.18% | 5.16% | 0.48 | 14 | 1.39 |
-| Seg 5 | 2026-09-08 to 2026-12-09 | **BEAR** | `BTC_USDT` -38.07% | +2.05% | 2.55% | 1.13 | 4 | 3.25 |
+| Seg 1 | 2024-09-18 to 2025-03-17 | **BULL** | `BTC_USDT` +39.44% | +16.78% | 8.07% | 1.63 | 14 | 2.74 |
+| Seg 2 | 2025-03-17 to 2025-09-13 | **BULL** | `BTC_USDT` +38.10% | +23.05% | 11.06% | 2.07 | 14 | 3.16 |
+| Seg 3 | 2025-09-13 to 2026-03-12 | **BEAR** | `BTC_USDT` -39.47% | +1.30% | 3.74% | 0.47 | 3 | 2.11 |
+| Seg 4 | 2026-03-12 to 2026-09-08 | **SIDEWAYS** | `BTC_USDT` +11.86% | +3.05% | 8.41% | 0.45 | 15 | 1.36 |
+| Seg 5 | 2026-09-08 to 2026-12-09 | **BEAR** | `BTC_USDT` -38.07% | +4.14% | 4.37% | 1.30 | 4 | 3.99 |
 
 | Regime Aggregate | Segments | Avg Strategy Return | Avg Benchmark B&H | Worst MaxDD | Avg Sharpe | Total Trades |
 | --- | --- | --- | --- | --- | --- | --- |
-| **BULL** | 2 | +11.04% | +38.77% | 6.35% | 1.77 | 28 |
-| **SIDEWAYS** | 1 | +2.18% | +11.86% | 5.16% | 0.48 | 14 |
-| **BEAR** | 2 | +1.51% | -38.77% | 2.55% | 0.85 | 7 |
+| **BULL** | 2 | +19.91% | +38.77% | 11.06% | 1.85 | 28 |
+| **SIDEWAYS** | 1 | +3.05% | +11.86% | 8.41% | 0.45 | 15 |
+| **BEAR** | 2 | +2.72% | -38.77% | 4.37% | 0.89 | 7 |
 
 ## 5. `minAmount` & Canary Capital Feasibility (USDT)
 
 | Capital (USDT) | Trades Executed | Total Skipped (< minAmount) | Skipped Breakdown | Return |
 | --- | --- | --- | --- | --- |
-| $50 | 47 | 3 | {'BTC_USDT': 0, 'ETH_USDT': 1, 'SOL_USDT': 1, 'LINK_USDT': 1} | +28.39% |
-| $100 | 49 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 1, 'LINK_USDT': 0} | +28.27% |
-| $150 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.36% |
-| $200 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $300 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $400 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $450 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $500 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $1000 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $2500 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
-| $5000 | 50 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +28.35% |
+| $50 | 50 | 2 | {'BTC_USDT': 1, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.78% |
+| $100 | 50 | 2 | {'BTC_USDT': 1, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.78% |
+| $150 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
+| $200 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
+| $300 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
+| $400 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.73% |
+| $500 | 51 | 1 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 1} | +53.72% |
+| $1000 | 51 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +51.26% |
+| $2500 | 51 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +51.26% |
+| $5000 | 51 | 0 | {'BTC_USDT': 0, 'ETH_USDT': 0, 'SOL_USDT': 0, 'LINK_USDT': 0} | +51.26% |
 
-**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdt` (zero `minAmount` skips): `$150`.
+**Conclusion:** Recommended minimum Stage 3 Canary `max_capital_override_usdt` (zero `minAmount` skips): `$1000`.

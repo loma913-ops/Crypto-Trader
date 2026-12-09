@@ -273,3 +273,71 @@ def compute_adx_series(
                 adx_out[idx] = adx_val
 
     return adx_out, plus_di_out, minus_di_out
+
+
+def compute_parabolic_sar_series(
+    candles: Sequence[Candle],
+    af_start: Decimal,
+    af_step: Decimal,
+    af_max: Decimal,
+) -> tuple[list[Decimal | None], list[int | None]]:
+    """Compute strictly causal Wilder Parabolic SAR values and directions (+1 bullish, -1 bearish)."""
+    zero = Decimal("0")
+    one = Decimal("1")
+    if af_start <= zero or af_start > af_max or af_max > one:
+        raise ValueError(
+            f"Require 0 < af_start <= af_max <= 1, got af_start={af_start}, af_max={af_max}"
+        )
+    if af_step <= zero or af_step > one:
+        raise ValueError(f"Require 0 < af_step <= 1, got {af_step}")
+
+    n = len(candles)
+    sar_out: list[Decimal | None] = [None] * n
+    dir_out: list[int | None] = [None] * n
+    if n < 2:
+        return sar_out, dir_out
+
+    if candles[1].close >= candles[0].close:
+        direction = 1
+        sar = candles[0].low
+        ep = max(candles[0].high, candles[1].high)
+    else:
+        direction = -1
+        sar = candles[0].high
+        ep = min(candles[0].low, candles[1].low)
+    af = af_start
+
+    sar_out[1] = sar
+    dir_out[1] = direction
+
+    for idx in range(2, n):
+        next_sar = sar + (af * (ep - sar))
+        if direction == 1:
+            next_sar = min(next_sar, candles[idx - 1].low, candles[idx - 2].low)
+            if candles[idx].low < next_sar:
+                direction = -1
+                sar = ep
+                ep = candles[idx].low
+                af = af_start
+            else:
+                sar = next_sar
+                if candles[idx].high > ep:
+                    ep = candles[idx].high
+                    af = min(af_max, af + af_step)
+        else:
+            next_sar = max(next_sar, candles[idx - 1].high, candles[idx - 2].high)
+            if candles[idx].high > next_sar:
+                direction = 1
+                sar = ep
+                ep = candles[idx].high
+                af = af_start
+            else:
+                sar = next_sar
+                if candles[idx].low < ep:
+                    ep = candles[idx].low
+                    af = min(af_max, af + af_step)
+
+        sar_out[idx] = sar
+        dir_out[idx] = direction
+
+    return sar_out, dir_out

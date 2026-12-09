@@ -1,6 +1,6 @@
 # Backtest Buy/Sell Trade Log
 
-- **Generated:** 2026-12-09 13:36 UTC
+- **Generated:** 2026-12-09 15:14 UTC
 - **Active Strategy:** `custom`
 - **Timeframe:** MTF Regime `HOUR_4` (14400s) -> Entry `HOUR_1` (3600s), regime_bar_entry=`true`
 - **Data Window:** 2024-09-18 21:00 UTC to 2026-12-09 11:00 UTC (19479 evaluated `HOUR_1` bars)

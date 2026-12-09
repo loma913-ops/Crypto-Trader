@@ -18,6 +18,7 @@ from core.strategies.indicators import (
     compute_donchian_low,
     compute_ema_series,
     compute_midpoint_series,
+    compute_parabolic_sar_series,
     compute_rsi_series,
     compute_supertrend_series,
     compute_wilder_atr_series,
@@ -31,6 +32,7 @@ from core.strategies.mtf import (
     is_regime_bar_close,
     latest_closed_regime_index,
 )
+from core.strategies.parabolic_sar import ParabolicSarStrategy
 from core.strategies.registry import build_strategy, list_registered_strategies
 from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
@@ -42,6 +44,7 @@ __all__ = [
     "ExitSignal",
     "IchimokuStrategy",
     "KeltnerBreakoutStrategy",
+    "ParabolicSarStrategy",
     "RatchetSignal",
     "SupertrendRsiStrategy",
     "TradingStrategy",
@@ -53,6 +56,7 @@ __all__ = [
     "compute_ema_series",
     "compute_ichimoku_components",
     "compute_midpoint_series",
+    "compute_parabolic_sar_series",
     "compute_rsi_series",
     "compute_supertrend_series",
     "compute_wilder_atr_series",

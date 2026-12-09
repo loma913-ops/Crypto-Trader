@@ -6,7 +6,18 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from backtest.fetch_candles import count_candle_gaps, fetch_symbol_history
-from backtest.run_backtest import format_trades_report, run_simulation
+from backtest.run_backtest import (
+    SimulatedTrade,
+    apply_cli_overrides,
+    build_simulation_context,
+    compute_annualized_sharpe,
+    compute_trade_bootstrap_p_value,
+    evaluate_regime_breakdown,
+    format_trades_report,
+    prepare_strategy_cache,
+    run_simulation,
+)
+import pytest
 from adapters.base import Candle, MarketRules
 from config import load_config
 from core.strategies.base import EntryCandidate, ExitSignal, RatchetSignal
@@ -318,3 +329,135 @@ def test_format_trades_report_includes_closed_and_open_trades(tmp_path: Path) ->
     assert "| 1 | `BTC_USDT` | 1970-01-01 02:00 |" in md
     assert "`STOP_TRIGGERED`" in md
     assert "## 3. Open Positions at End of Window" in md
+
+
+def test_sharpe_bootstrap_cli_overrides_and_regime_breakdown() -> None:
+    # Flat equity -> 0 Sharpe
+    flat_points = [(d, Decimal("400")) for d in range(1, 10)]
+    assert compute_annualized_sharpe(flat_points, 365, Decimal("0")) == Decimal("0")
+
+    # Steady positive growth with slight variance -> positive Sharpe
+    up_points = [
+        (d, Decimal("400") + Decimal(d * 2) + (Decimal("1") if d % 2 == 0 else Decimal("0")))
+        for d in range(1, 15)
+    ]
+    sharpe_daily = compute_annualized_sharpe(up_points, 365, Decimal("0"))
+    assert sharpe_daily > Decimal("1")
+
+    # 3-day steps over the same percentage changes should scale by 1/sqrt(3)
+    tri_points = [(d * 3, eq) for d, eq in up_points]
+    sharpe_3d = compute_annualized_sharpe(tri_points, 365, Decimal("0"))
+    assert Decimal("0") < sharpe_3d < sharpe_daily
+
+    # Bootstrap p-value
+    def _trade(ret_pct: str) -> SimulatedTrade:
+        return SimulatedTrade(
+            symbol="BTC_USDT",
+            qty=Decimal("1"),
+            entry_price=Decimal("100"),
+            exit_price=Decimal("105"),
+            net_pnl_usdt=Decimal(ret_pct),
+            return_pct=Decimal(ret_pct),
+            exit_reason="TEST",
+            bars_held=1,
+            entry_time_ms=0,
+            exit_time_ms=3600_000,
+            entry_fee_usdt=Decimal("0"),
+            exit_fee_usdt=Decimal("0"),
+        )
+
+    assert compute_trade_bootstrap_p_value([_trade("5")], 200, 42) is None
+    assert compute_trade_bootstrap_p_value([_trade("4"), _trade("6"), _trade("3")], 200, 42) == Decimal("0.0000")
+    mixed_p = compute_trade_bootstrap_p_value(
+        [_trade("2"), _trade("-2"), _trade("2"), _trade("-2")], 500, 42
+    )
+    assert mixed_p is not None and mixed_p > Decimal("0.20")
+
+    # CLI overrides & leader_regime_symbol validation
+    cfg = load_config()
+    over = apply_cli_overrides(cfg, candles_dir="data/candles_research", watchlist_csv="BTC_USDT,ETH_USDT")
+    assert over.backtest.candles_dir == "data/candles_research"
+    assert over.exchange.watchlist == ("BTC_USDT", "ETH_USDT")
+    with pytest.raises(ValueError, match="leader_regime_enabled"):
+        apply_cli_overrides(cfg, watchlist_csv="ETH_USDT,SOL_USDT")
+
+    # Regime breakdown classifies BULL (> +20%) and BEAR (< -20%) segments cleanly
+    cfg_seg = replace(
+        cfg,
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",), candle_interval="DAY_1", candle_interval_seconds=86400),
+        strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
+        backtest=replace(
+            cfg.backtest,
+            regimes=replace(cfg.backtest.regimes, segment_days=10),
+        ),
+    )
+    rules = {
+        "BTC_USDT": MarketRules(
+            symbol="BTC_USDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            price_scale=2,
+            quantity_scale=4,
+            min_amount=Decimal("1"),
+            min_quantity=Decimal("0.0001"),
+            state="NORMAL",
+        )
+    }
+    # 22 daily bars: bars 0..1 unused warmup, bars 2..11 rally 100 -> 150 (+50% BULL), bars 12..21 drop 150 -> 90 (-40% BEAR)
+    day_candles: list[Candle] = []
+    for i in range(22):
+        px = Decimal("100") if i <= 2 else (
+            Decimal("100") + Decimal(i - 2) * Decimal("5")
+            if i < 12
+            else Decimal("150") - Decimal(i - 11) * Decimal("6")
+        )
+        day_candles.append(
+            Candle(
+                open_time_ms=i * 86_400_000,
+                close_time_ms=(i + 1) * 86_400_000 - 1,
+                open=px,
+                high=px + Decimal("2"),
+                low=px - Decimal("2"),
+                close=px,
+                volume=Decimal("100"),
+                quote_volume=Decimal("10000"),
+            )
+        )
+    strat = _OneShotStrategy(cfg_seg.strategy.common, stop_price=Decimal("50"))
+    segs, aggs = evaluate_regime_breakdown(
+        cfg=cfg_seg,
+        strategy=strat,
+        candles_by_symbol={"BTC_USDT": day_candles},
+        market_rules=rules,
+        common_ts=[c.open_time_ms for c in day_candles],
+        aligned_start_bar=1,
+    )
+    assert [s.regime for s in segs] == ["BULL", "BEAR"]
+    assert {a.regime for a in aggs} == {"BULL", "BEAR"}
+
+    # Cached SimulationContext + PreparedStrategyCache matches uncached run_simulation bit-for-bit
+    sim_ctx = build_simulation_context(config=cfg_seg, candles_by_symbol={"BTC_USDT": day_candles})
+    prep_cache = prepare_strategy_cache(
+        config=cfg_seg,
+        strategy=strat,
+        candles_by_symbol={"BTC_USDT": day_candles},
+        regime_candles_by_symbol=None,
+        sim_context=sim_ctx,
+    )
+    uncached = run_simulation(
+        config=cfg_seg,
+        strategy=strat,
+        candles_by_symbol={"BTC_USDT": day_candles},
+        market_rules=rules,
+        initial_capital_usdt=cfg_seg.backtest.initial_capital_usdt,
+    )
+    cached = run_simulation(
+        config=cfg_seg,
+        strategy=strat,
+        candles_by_symbol={"BTC_USDT": day_candles},
+        market_rules=rules,
+        initial_capital_usdt=cfg_seg.backtest.initial_capital_usdt,
+        sim_context=sim_ctx,
+        prepared_cache=prep_cache,
+    )
+    assert cached == uncached

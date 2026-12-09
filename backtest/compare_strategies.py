@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -12,14 +13,18 @@ from adapters.base import Candle, MarketRules
 from backtest.fetch_candles import load_cached_candles, load_cached_market_rules
 from backtest.run_backtest import (
     BacktestSummary,
-    align_candles,
+    PreparedStrategyCache,
+    SimulationContext,
+    apply_cli_overrides,
+    build_simulation_context,
     compute_buy_and_hold_benchmark,
     format_timeframe_label,
     load_regime_candles_if_enabled,
+    prepare_strategy_cache,
     resolve_aligned_start_bar,
     run_simulation,
 )
-from config import AgentConfig, ComparisonConfig, load_config
+from config import AgentConfig, ComparisonConfig, load_config, with_timeframe_preset
 from core.strategies.base import TradingStrategy
 from core.strategies.ichimoku import IchimokuStrategy
 from core.strategies.registry import build_strategy
@@ -98,6 +103,8 @@ def evaluate_strategy_fairly(
     aligned_start_bar: int,
     total_bars: int,
     regime_candles_by_symbol: dict[str, list[Candle]] | None = None,
+    sim_context: SimulationContext | None = None,
+    prepared_cache: PreparedStrategyCache | None = None,
 ) -> StrategyEvaluation:
     """Evaluate a strategy over the exact aligned full window and identical rolling windows."""
     summary = run_simulation(
@@ -108,6 +115,8 @@ def evaluate_strategy_fairly(
         initial_capital_usdt=cfg.backtest.initial_capital_usdt,
         start_bar_offset=aligned_start_bar,
         regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_context,
+        prepared_cache=prepared_cache,
     )
 
     oos_folds: list[BacktestSummary] = []
@@ -124,6 +133,8 @@ def evaluate_strategy_fairly(
                 start_bar_offset=cursor,
                 end_bar_offset=fold_end,
                 regime_candles_by_symbol=regime_candles_by_symbol,
+                sim_context=sim_context,
+                prepared_cache=prepared_cache,
             )
         )
         cursor += cfg.backtest.walk_forward_step_bars
@@ -149,16 +160,27 @@ def evaluate_strategy_fairly(
     )
 
 
-def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
+def run_strategy_comparison(
+    config: AgentConfig | None = None,
+    *,
+    include_matrix: bool | None = None,
+) -> Path:
     """Run apples-to-apples next-bar-open comparison across all configured strategies and presets."""
     cfg = config or load_config()
+    run_matrix = cfg.comparison.enable_timeframe_matrix if include_matrix is None else include_matrix
     market_rules = load_cached_market_rules(cfg.backtest.candles_dir)
     candles_by_symbol = {
         sym: load_cached_candles(cfg.backtest.candles_dir, sym, cfg.exchange.candle_interval)
         for sym in cfg.exchange.watchlist
     }
     regime_candles_by_symbol = load_regime_candles_if_enabled(cfg)
-    common_ts, index_by_sym = align_candles(candles_by_symbol)
+    sim_ctx = build_simulation_context(
+        config=cfg,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+    )
+    common_ts = sim_ctx.common_ts
+    index_by_sym = sim_ctx.index_by_sym
     total_bars = len(common_ts)
 
     primary_strategies: list[tuple[str, TradingStrategy]] = [
@@ -197,6 +219,16 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         start_bar_offset=aligned_start_bar,
     )
 
+    primary_prep: dict[str, PreparedStrategyCache] = {
+        label: prepare_strategy_cache(
+            config=cfg,
+            strategy=strat,
+            candles_by_symbol=candles_by_symbol,
+            regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+        )
+        for label, strat in primary_strategies
+    }
     primary_evals = [
         evaluate_strategy_fairly(
             label=label,
@@ -207,6 +239,8 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
             aligned_start_bar=aligned_start_bar,
             total_bars=total_bars,
             regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+            prepared_cache=primary_prep[label],
         )
         for label, strat in primary_strategies
     ]
@@ -222,6 +256,14 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
             aligned_start_bar=aligned_start_bar,
             total_bars=total_bars,
             regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+            prepared_cache=prepare_strategy_cache(
+                config=cfg,
+                strategy=strat,
+                candles_by_symbol=candles_by_symbol,
+                regime_candles_by_symbol=regime_candles_by_symbol,
+                sim_context=sim_ctx,
+            ),
         )
         for label, strat in ichimoku_variants
     ]
@@ -249,12 +291,12 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         f"- **Shared Risk & Stop Rails:** Risk/Trade `{cfg.risk.risk_per_trade_pct * 100:.2f}%`, Max Asset `{cfg.risk.max_asset_notional_pct * 100:.0f}%`, Min Reserve `{cfg.risk.min_quote_reserve_pct * 100:.0f}%`, MaxPos `{cfg.risk.max_open_positions}`, MaxOpenRisk `{cfg.risk.max_total_open_risk_pct * 100:.2f}%`, DD Halt `{cfg.risk.max_drawdown_halt_pct * 100:.0f}%`, ATR `{cfg.strategy.common.atr_period}` x `{cfg.strategy.common.atr_stop_multiplier}`, Cooldown `{cfg.strategy.common.reentry_cooldown_bars}` bars, LeaderGate `{leader_gate_desc}`",
         f"- **Scorecard Weights:** Return `{cfg.comparison.weight_total_return}`, Calmar `{cfg.comparison.weight_calmar}`, PF `{cfg.comparison.weight_profit_factor}`, Rolling Avg Return `{cfg.comparison.weight_oos_avg_return}`, Rolling Positive Ratio `{cfg.comparison.weight_oos_positive_ratio}`",
         "",
-        f"> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, `custom` was designed via Train-only analysis and validated on the untouched 30% Holdout, and `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, and `ichimoku` are evaluated on literature defaults. Always verify blind walk-forward performance in `{cfg.backtest.report_path}` and slippage sensitivity below.",
+        f"> **Bias Disclosure:** `donchian_ema` parameters were previously selected via a full-sample sensitivity grid, `custom` was designed via Train-only analysis and validated on the untouched 30% Holdout, and `keltner_breakout`, `supertrend_rsi`, `dual_ema_adx`, `ichimoku`, and `parabolic_sar` are evaluated on literature defaults. Always verify blind walk-forward performance in `{cfg.backtest.report_path}` and slippage sensitivity below.",
         "",
         "## 1. Head-to-Head Configured Strategies (Next-Bar-Open)",
         "",
-        "| Rank | Strategy | Score | Total Return | CAGR | MaxDD | Calmar | Trades | Win Rate | PF | Closed PnL | Excl Top-3 PnL | Breaches (D/DD) | Rolling Avg |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Rank | Strategy | Score | Total Return | CAGR | MaxDD | Calmar | Sharpe | Trades | Win Rate | PF | Closed PnL | Excl Top-3 PnL | Breaches (D/DD) | Rolling Avg |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
 
     print(f"=== Head-to-Head Configured Strategies (NextBarOpen, gaps={gaps_detected}, B&H={bh.basket_return_pct:+.2f}%) ===")
@@ -264,20 +306,20 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         print(
             f"  #{rank} {ev.label:<17} Score={item.composite_score:5.1f} | "
             f"Ret={s.total_return_pct:+6.2f}% | MaxDD={s.max_drawdown_pct:5.2f}% | "
-            f"PF={s.profit_factor:4.2f} | Trades={s.trade_count:3d} | "
+            f"Sharpe={s.sharpe_ratio:4.2f} | PF={s.profit_factor:4.2f} | Trades={s.trade_count:3d} | "
             f"ExclTop3=${s.pnl_excl_top3_usdt:+6.2f} | CB(D/DD)={s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
             f"Roll={ev.oos_avg_return_pct:+5.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)})"
         )
         lines.append(
             f"| {rank} | `{ev.label}` | **{item.composite_score:.1f}** | {s.total_return_pct:+.2f}% | "
-            f"{s.cagr_pct:+.2f}% | {s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.trade_count} | "
+            f"{s.cagr_pct:+.2f}% | {s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.sharpe_ratio:.2f} | {s.trade_count} | "
             f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.closed_pnl_usdt:+.2f} | "
             f"${s.pnl_excl_top3_usdt:+.2f} | {s.daily_halt_breaches}/{s.drawdown_halt_breaches} | "
             f"{ev.oos_avg_return_pct:+.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)}) |"
         )
     lines.append(
         f"| B&H | `equal_weight_buy_hold` | N/A | {bh.basket_return_pct:+.2f}% | N/A | "
-        f"{bh.basket_max_drawdown_pct:.2f}% | N/A | {len(cfg.exchange.watchlist)} | N/A | N/A | N/A | N/A | N/A | N/A |"
+        f"{bh.basket_max_drawdown_pct:.2f}% | N/A | N/A | {len(cfg.exchange.watchlist)} | N/A | N/A | N/A | N/A | N/A | N/A |"
     )
 
     # Slippage Stress Test Table
@@ -303,6 +345,8 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
                 initial_capital_usdt=cfg.backtest.initial_capital_usdt,
                 start_bar_offset=aligned_start_bar,
                 regime_candles_by_symbol=regime_candles_by_symbol,
+                sim_context=sim_ctx,
+                prepared_cache=primary_prep[label],
             )
             cols.append(f"{res.total_return_pct:+.2f}% (PF {res.profit_factor:.2f})")
         print(f"  {label:<17} " + " | ".join(cols))
@@ -336,27 +380,90 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
         "",
         "## 4. Ichimoku Preset Sensitivity (Crypto 24/7 vs. Classic, Strict vs. Relaxed)",
         "",
-        "| Rank | Preset | Score | Total Return | MaxDD | Calmar | Trades | Win Rate | PF | Excl Top-3 PnL | Rolling Avg |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Rank | Preset | Score | Total Return | MaxDD | Calmar | Sharpe | Trades | Win Rate | PF | Excl Top-3 PnL | Rolling Avg |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for rank, item in enumerate(variant_ranked, start=1):
         ev = item.evaluation
         s = ev.summary
         lines.append(
             f"| {rank} | `{ev.label}` | {item.composite_score:.1f} | {s.total_return_pct:+.2f}% | "
-            f"{s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.trade_count} | "
+            f"{s.max_drawdown_pct:.2f}% | {s.calmar_ratio:.2f} | {s.sharpe_ratio:.2f} | {s.trade_count} | "
             f"{s.win_rate_pct:.1f}% | {s.profit_factor:.2f} | ${s.pnl_excl_top3_usdt:+.2f} | "
             f"{ev.oos_avg_return_pct:+.2f}% ({ev.oos_positive_folds}/{len(ev.oos_folds)}) |"
         )
 
+    if run_matrix:
+        lines.extend([
+            "",
+            "## 5. Cross-Timeframe Robustness Matrix",
+            "",
+            "| Strategy | "
+            + " | ".join(f"`{p.label}`" for p in cfg.comparison.timeframe_matrix)
+            + " |",
+            "| --- | " + " | ".join("---" for _ in cfg.comparison.timeframe_matrix) + " |",
+        ])
+        matrix_cells: dict[tuple[str, str], str] = {}
+        for preset in cfg.comparison.timeframe_matrix:
+            p_cfg = with_timeframe_preset(cfg, preset)
+            p_candles = {
+                sym: load_cached_candles(p_cfg.backtest.candles_dir, sym, p_cfg.exchange.candle_interval)
+                for sym in p_cfg.exchange.watchlist
+            }
+            p_reg_candles = load_regime_candles_if_enabled(p_cfg)
+            p_sim_ctx = build_simulation_context(
+                config=p_cfg,
+                candles_by_symbol=p_candles,
+                regime_candles_by_symbol=p_reg_candles,
+            )
+            p_strats = [(name, build_strategy(p_cfg.strategy, name)) for name in p_cfg.comparison.strategies]
+            p_max_warmup = max(s.warmup_bars for _, s in p_strats)
+            p_start = resolve_aligned_start_bar(
+                cfg=p_cfg,
+                common_ts=p_sim_ctx.common_ts,
+                index_by_sym=p_sim_ctx.index_by_sym,
+                candles_by_symbol=p_candles,
+                regime_candles_by_symbol=p_reg_candles,
+                warmup_bars=p_max_warmup,
+            )
+            for s_label, s_obj in p_strats:
+                s_prep = prepare_strategy_cache(
+                    config=p_cfg,
+                    strategy=s_obj,
+                    candles_by_symbol=p_candles,
+                    regime_candles_by_symbol=p_reg_candles,
+                    sim_context=p_sim_ctx,
+                )
+                m_res = run_simulation(
+                    config=p_cfg,
+                    strategy=s_obj,
+                    candles_by_symbol=p_candles,
+                    market_rules=market_rules,
+                    initial_capital_usdt=p_cfg.backtest.initial_capital_usdt,
+                    start_bar_offset=p_start,
+                    regime_candles_by_symbol=p_reg_candles,
+                    sim_context=p_sim_ctx,
+                    prepared_cache=s_prep,
+                )
+                matrix_cells[(s_label, preset.label)] = (
+                    f"{m_res.total_return_pct:+.2f}% (DD {m_res.max_drawdown_pct:.1f}%, "
+                    f"S {m_res.sharpe_ratio:.2f}, {m_res.trade_count}t)"
+                )
+
+        for s_label, _ in primary_strategies:
+            row_cols = [matrix_cells[(s_label, p.label)] for p in cfg.comparison.timeframe_matrix]
+            lines.append(f"| `{s_label}` | " + " | ".join(row_cols) + " |")
+
+    decision_sec_num = 6 if run_matrix else 5
     winner = primary_ranked[0]
     lines.extend([
         "",
-        "## 5. Decision Summary",
+        f"## {decision_sec_num}. Decision Summary",
         "",
         f"- **Highest-Scoring Configured Strategy:** `{winner.evaluation.label}` "
         f"(Score `{winner.composite_score:.1f}/100`, Return `{winner.evaluation.summary.total_return_pct:+.2f}%`, "
-        f"MaxDD `{winner.evaluation.summary.max_drawdown_pct:.2f}%`, PF `{winner.evaluation.summary.profit_factor:.2f}`).",
+        f"MaxDD `{winner.evaluation.summary.max_drawdown_pct:.2f}%`, Sharpe `{winner.evaluation.summary.sharpe_ratio:.2f}`, "
+        f"PF `{winner.evaluation.summary.profit_factor:.2f}`).",
         f"- **Benchmark Context:** Equal-weight Buy & Hold across the {len(cfg.exchange.watchlist)} pairs returned `{bh.basket_return_pct:+.2f}%` "
         f"with `{bh.basket_max_drawdown_pct:.2f}%` MaxDD over the exact same window.",
         "- **How to Switch Active Strategy:** Set `strategy.active_strategy` in `config/agent_config.toml` and re-run `uv run pytest` and `uv run python -m backtest.run_backtest`.",
@@ -369,5 +476,23 @@ def run_strategy_comparison(config: AgentConfig | None = None) -> Path:
     return report_file
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run Stage 1 strategy comparison report.")
+    parser.add_argument("--candles-dir", default=None, help="Override cached candles directory.")
+    parser.add_argument("--watchlist", default=None, help="Comma-separated symbol watchlist override.")
+    parser.add_argument(
+        "--matrix",
+        action="store_true",
+        help="Evaluate all comparison.timeframe_matrix presets in addition to the active timeframe.",
+    )
+    args = parser.parse_args()
+    cfg = apply_cli_overrides(
+        load_config(),
+        candles_dir=args.candles_dir,
+        watchlist_csv=args.watchlist,
+    )
+    run_strategy_comparison(cfg, include_matrix=(True if args.matrix else None))
+
+
 if __name__ == "__main__":
-    run_strategy_comparison()
+    main()

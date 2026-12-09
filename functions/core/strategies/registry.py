@@ -9,6 +9,7 @@ from core.strategies.donchian_ema import DonchianEmaStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
 from core.strategies.ichimoku import IchimokuStrategy
 from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from core.strategies.parabolic_sar import ParabolicSarStrategy
 from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 
@@ -27,6 +28,8 @@ def build_strategy(strategy_cfg: StrategyConfig, strategy_name: str | None = Non
         return DualEmaAdxStrategy(strategy_cfg.dual_ema_adx, strategy_cfg.common)
     if name == "custom":
         return CustomStrategy(strategy_cfg.custom, strategy_cfg.common)
+    if name == "parabolic_sar":
+        return ParabolicSarStrategy(strategy_cfg.parabolic_sar, strategy_cfg.common)
     raise ValueError(f"Unknown trading strategy: {name!r}")
 
 

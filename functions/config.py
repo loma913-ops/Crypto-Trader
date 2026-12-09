@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date
 from decimal import Decimal, InvalidOperation
 import math
 import os
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 VALID_ICHIMOKU_EXIT_MODES = frozenset({"kijun_cross", "kumo_break", "tk_cross"})
+VALID_WALK_FORWARD_MODES = frozenset({"rolling", "anchored"})
 REGISTERED_STRATEGIES: tuple[str, ...] = (
     "donchian_ema",
     "ichimoku",
@@ -20,6 +22,7 @@ REGISTERED_STRATEGIES: tuple[str, ...] = (
     "supertrend_rsi",
     "dual_ema_adx",
     "custom",
+    "parabolic_sar",
 )
 VALID_STRATEGIES = frozenset(REGISTERED_STRATEGIES)
 VALID_EXCHANGES = frozenset({"poloniex"})
@@ -41,6 +44,9 @@ POLONIEX_CANDLE_INTERVAL_SECONDS: dict[str, int] = {
     "DAY_3": 259200,
     "WEEK_1": 604800,
 }
+VALID_RESEARCH_INTERVALS = frozenset(
+    k for k in POLONIEX_CANDLE_INTERVAL_SECONDS if k != "MINUTE_10"
+)
 
 
 class ConfigError(ValueError):
@@ -183,6 +189,18 @@ class CustomStrategyConfig:
 
 
 @dataclass(frozen=True)
+class ParabolicSarConfig:
+    """Parameters for the low-DOF Parabolic SAR + macro EMA trend strategy."""
+
+    trend_ema_period: int
+    af_start: Decimal
+    af_step: Decimal
+    af_max: Decimal
+    require_fresh_flip: bool
+    use_sar_as_trailing_stop: bool
+
+
+@dataclass(frozen=True)
 class StrategyConfig:
     """Top-level pluggable strategy configuration."""
 
@@ -195,6 +213,7 @@ class StrategyConfig:
     supertrend_rsi: SupertrendRsiConfig
     dual_ema_adx: DualEmaAdxConfig
     custom: CustomStrategyConfig
+    parabolic_sar: ParabolicSarConfig
 
 
 @dataclass(frozen=True)
@@ -225,6 +244,34 @@ class ExecutionConfig:
 
 
 @dataclass(frozen=True)
+class RegimeDiagnosticConfig:
+    """Thresholds and segment window for market-regime backtest diagnostics."""
+
+    bull_return_threshold_pct: Decimal
+    bear_return_threshold_pct: Decimal
+    segment_days: int
+
+
+@dataclass(frozen=True)
+class ResearchHistoryConfig:
+    """Optional research-only multi-cycle historical OHLCV importer settings."""
+
+    enabled: bool
+    base_url: str
+    candles_dir: str
+    start_date_utc: str
+    intervals: tuple[str, ...]
+    candles_per_page: int
+    request_timeout_seconds: int
+    max_retries: int
+    retry_backoff_seconds: float
+    max_retry_delay_seconds: float
+    rate_limit_requests_per_second: float
+    rate_limit_burst: int
+    symbol_map: dict[str, str]
+
+
+@dataclass(frozen=True)
 class BacktestConfig:
     """Local historical backtest, walk-forward, and feasibility settings."""
 
@@ -249,6 +296,23 @@ class BacktestConfig:
     no_loss_profit_factor_cap: Decimal
     sensitivity_top_n: int
     min_viable_canary_trades: int
+    sharpe_annualization_days: int
+    sharpe_risk_free_rate_annual: Decimal
+    bootstrap_iterations: int
+    bootstrap_seed: int
+    regimes: RegimeDiagnosticConfig
+    research_history: ResearchHistoryConfig
+
+
+@dataclass(frozen=True)
+class TimeframePresetConfig:
+    """Single timeframe configuration preset evaluated in cross-timeframe matrix."""
+
+    label: str
+    candle_interval: str
+    mtf_enabled: bool
+    regime_interval: str
+    allow_regime_bar_entry: bool
 
 
 @dataclass(frozen=True)
@@ -265,6 +329,8 @@ class ComparisonConfig:
     weight_oos_positive_ratio: Decimal
     profit_factor_cap: Decimal
     ichimoku_presets: tuple[IchimokuPresetConfig, ...]
+    enable_timeframe_matrix: bool
+    timeframe_matrix: tuple[TimeframePresetConfig, ...]
 
 
 @dataclass(frozen=True)
@@ -339,6 +405,16 @@ class CustomGridConfig:
 
 
 @dataclass(frozen=True)
+class ParabolicSarGridConfig:
+    """Coarse parameter grid for Parabolic SAR plateau exploration."""
+
+    trend_ema_periods: tuple[int, ...]
+    af_starts: tuple[Decimal, ...]
+    af_steps: tuple[Decimal, ...]
+    af_maxs: tuple[Decimal, ...]
+
+
+@dataclass(frozen=True)
 class OptimizerConfig:
     """Anti-overfitting Train/Holdout plateau explorer settings and coarse grids."""
 
@@ -353,12 +429,22 @@ class OptimizerConfig:
     calmar_score_max: Decimal
     profit_factor_score_max: Decimal
     caution_max_holdout_drawdown_pct: Decimal
+    min_holdout_trades: int
+    min_holdout_sharpe: Decimal
+    max_bootstrap_p_value: Decimal
+    walk_forward_enabled: bool
+    walk_forward_mode: str
+    walk_forward_min_train_trades: int
+    walk_forward_min_folds: int
+    walk_forward_min_positive_fold_ratio: Decimal
+    max_workers: int
     donchian_ema: DonchianGridConfig
     keltner_breakout: KeltnerGridConfig
     supertrend_rsi: SupertrendRsiGridConfig
     dual_ema_adx: DualEmaAdxGridConfig
     ichimoku: IchimokuGridConfig
     custom: CustomGridConfig
+    parabolic_sar: ParabolicSarGridConfig
 
 
 @dataclass(frozen=True)
@@ -720,7 +806,40 @@ def _active_strategy_warmup_bars(strategy: StrategyConfig) -> int:
             (2 * p_cu.adx_period) + 1,
             atr_warmup,
         )
+    if name == "parabolic_sar":
+        p_sar = strategy.parabolic_sar
+        return max(p_sar.trend_ema_period, 3, atr_warmup)
     raise ConfigError(f"Unsupported active_strategy: {name!r}")
+
+
+def _compute_walk_forward_bars(
+    *,
+    train_days: int,
+    test_days: int,
+    step_days: int,
+    candle_interval: str,
+    candle_interval_seconds: int,
+) -> tuple[int, int, int]:
+    """Derive and strictly validate walk-forward bar counts from day windows and bar interval."""
+    wf_train_bars = (train_days * 86_400) // candle_interval_seconds
+    wf_test_bars = (test_days * 86_400) // candle_interval_seconds
+    wf_step_bars = (step_days * 86_400) // candle_interval_seconds
+    if wf_train_bars < 50:
+        raise ConfigError(
+            f"backtest.walk_forward_train_days ({train_days}) yields {wf_train_bars} bars at "
+            f"{candle_interval}; require at least 50 bars"
+        )
+    if wf_test_bars < 20:
+        raise ConfigError(
+            f"backtest.walk_forward_test_days ({test_days}) yields {wf_test_bars} bars at "
+            f"{candle_interval}; require at least 20 bars"
+        )
+    if wf_step_bars < 10:
+        raise ConfigError(
+            f"backtest.walk_forward_step_days ({step_days}) yields {wf_step_bars} bars at "
+            f"{candle_interval}; require at least 10 bars"
+        )
+    return wf_train_bars, wf_test_bars, wf_step_bars
 
 
 def default_config_path() -> Path:
@@ -756,6 +875,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     st_supertrend_tbl = _require_section(st_tbl, "supertrend_rsi")
     st_dual_ema_tbl = _require_section(st_tbl, "dual_ema_adx")
     st_custom_tbl = _require_section(st_tbl, "custom")
+    st_psar_tbl = _require_section(st_tbl, "parabolic_sar")
     rk_tbl = _require_section(raw, "risk")
     exec_tbl = _require_section(raw, "execution")
     fb_tbl = _require_section(raw, "firebase")
@@ -1009,6 +1129,30 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         trail_step2_atr_multiplier=trail_step2_atr_multiplier,
     )
 
+    psar_af_start = _req_decimal(
+        st_psar_tbl, "strategy.parabolic_sar", "af_start", gt=Decimal("0"), le=Decimal("1")
+    )
+    psar_af_step = _req_decimal(
+        st_psar_tbl, "strategy.parabolic_sar", "af_step", gt=Decimal("0"), le=Decimal("1")
+    )
+    psar_af_max = _req_decimal(
+        st_psar_tbl, "strategy.parabolic_sar", "af_max", gt=Decimal("0"), le=Decimal("1")
+    )
+    if psar_af_start > psar_af_max:
+        raise ConfigError(
+            f"strategy.parabolic_sar: require af_start <= af_max, got {psar_af_start} > {psar_af_max}"
+        )
+    parabolic_sar = ParabolicSarConfig(
+        trend_ema_period=_req_int(st_psar_tbl, "strategy.parabolic_sar", "trend_ema_period", min_val=2),
+        af_start=psar_af_start,
+        af_step=psar_af_step,
+        af_max=psar_af_max,
+        require_fresh_flip=_req_bool(st_psar_tbl, "strategy.parabolic_sar", "require_fresh_flip"),
+        use_sar_as_trailing_stop=_req_bool(
+            st_psar_tbl, "strategy.parabolic_sar", "use_sar_as_trailing_stop"
+        ),
+    )
+
     strategy = StrategyConfig(
         active_strategy=active_strategy,
         common=common,
@@ -1019,6 +1163,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         supertrend_rsi=supertrend_rsi,
         dual_ema_adx=dual_ema_adx,
         custom=custom,
+        parabolic_sar=parabolic_sar,
     )
     active_warmup = _active_strategy_warmup_bars(strategy)
     if active_warmup + 2 > exchange.candles_per_page:
@@ -1215,24 +1360,83 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     wf_train_days = _req_int(bt_tbl, "backtest", "walk_forward_train_days", min_val=1)
     wf_test_days = _req_int(bt_tbl, "backtest", "walk_forward_test_days", min_val=1)
     wf_step_days = _req_int(bt_tbl, "backtest", "walk_forward_step_days", min_val=1)
-    wf_train_bars = (wf_train_days * 86_400) // candle_interval_seconds
-    wf_test_bars = (wf_test_days * 86_400) // candle_interval_seconds
-    wf_step_bars = (wf_step_days * 86_400) // candle_interval_seconds
-    if wf_train_bars < 50:
+    wf_train_bars, wf_test_bars, wf_step_bars = _compute_walk_forward_bars(
+        train_days=wf_train_days,
+        test_days=wf_test_days,
+        step_days=wf_step_days,
+        candle_interval=candle_interval,
+        candle_interval_seconds=candle_interval_seconds,
+    )
+
+    bt_regimes_tbl = _require_section(bt_tbl, "regimes")
+    bull_thresh = _req_decimal(bt_regimes_tbl, "backtest.regimes", "bull_return_threshold_pct")
+    bear_thresh = _req_decimal(bt_regimes_tbl, "backtest.regimes", "bear_return_threshold_pct")
+    if bear_thresh >= bull_thresh:
         raise ConfigError(
-            f"backtest.walk_forward_train_days ({wf_train_days}) yields {wf_train_bars} bars at "
-            f"{candle_interval}; require at least 50 bars"
+            f"backtest.regimes: require bear_return_threshold_pct < bull_return_threshold_pct, "
+            f"got {bear_thresh} >= {bull_thresh}"
         )
-    if wf_test_bars < 20:
+    regimes_cfg = RegimeDiagnosticConfig(
+        bull_return_threshold_pct=bull_thresh,
+        bear_return_threshold_pct=bear_thresh,
+        segment_days=_req_int(bt_regimes_tbl, "backtest.regimes", "segment_days", min_val=7),
+    )
+
+    bt_research_tbl = _require_section(bt_tbl, "research_history")
+    rh_start_date = _req_str(bt_research_tbl, "backtest.research_history", "start_date_utc")
+    try:
+        date.fromisoformat(rh_start_date)
+    except ValueError as exc:
         raise ConfigError(
-            f"backtest.walk_forward_test_days ({wf_test_days}) yields {wf_test_bars} bars at "
-            f"{candle_interval}; require at least 20 bars"
-        )
-    if wf_step_bars < 10:
+            f"backtest.research_history.start_date_utc must be ISO YYYY-MM-DD, got {rh_start_date!r}"
+        ) from exc
+    rh_intervals = _req_str_list(bt_research_tbl, "backtest.research_history", "intervals")
+    _check_unique(rh_intervals, "backtest.research_history.intervals")
+    for iv in rh_intervals:
+        if iv not in VALID_RESEARCH_INTERVALS:
+            raise ConfigError(
+                f"backtest.research_history.intervals contains unsupported interval {iv!r}; "
+                f"valid: {sorted(VALID_RESEARCH_INTERVALS)}"
+            )
+    rh_retry_backoff = _req_float(
+        bt_research_tbl, "backtest.research_history", "retry_backoff_seconds", min_val=0.0
+    )
+    rh_max_retry_delay = _req_float(
+        bt_research_tbl, "backtest.research_history", "max_retry_delay_seconds", min_val=0.0
+    )
+    if rh_max_retry_delay < rh_retry_backoff:
         raise ConfigError(
-            f"backtest.walk_forward_step_days ({wf_step_days}) yields {wf_step_bars} bars at "
-            f"{candle_interval}; require at least 10 bars"
+            f"backtest.research_history.max_retry_delay_seconds ({rh_max_retry_delay}) must be >= "
+            f"backtest.research_history.retry_backoff_seconds ({rh_retry_backoff})"
         )
+    rh_sym_map_tbl = _require_section(bt_research_tbl, "symbol_map")
+    rh_symbol_map: dict[str, str] = {}
+    for sym in watchlist:
+        rh_symbol_map[sym] = _req_str(rh_sym_map_tbl, "backtest.research_history.symbol_map", sym)
+
+    research_history_cfg = ResearchHistoryConfig(
+        enabled=_req_bool(bt_research_tbl, "backtest.research_history", "enabled"),
+        base_url=_req_url(bt_research_tbl, "backtest.research_history", "base_url").rstrip("/"),
+        candles_dir=_req_str(bt_research_tbl, "backtest.research_history", "candles_dir"),
+        start_date_utc=rh_start_date,
+        intervals=rh_intervals,
+        candles_per_page=_req_int(
+            bt_research_tbl, "backtest.research_history", "candles_per_page", min_val=1, max_val=1000
+        ),
+        request_timeout_seconds=_req_int(
+            bt_research_tbl, "backtest.research_history", "request_timeout_seconds", min_val=1
+        ),
+        max_retries=_req_int(bt_research_tbl, "backtest.research_history", "max_retries", min_val=0),
+        retry_backoff_seconds=rh_retry_backoff,
+        max_retry_delay_seconds=rh_max_retry_delay,
+        rate_limit_requests_per_second=_req_float(
+            bt_research_tbl, "backtest.research_history", "rate_limit_requests_per_second", min_val=0.001
+        ),
+        rate_limit_burst=_req_int(
+            bt_research_tbl, "backtest.research_history", "rate_limit_burst", min_val=1
+        ),
+        symbol_map=rh_symbol_map,
+    )
 
     backtest = BacktestConfig(
         initial_capital_usdt=_req_decimal(bt_tbl, "backtest", "initial_capital_usdt", gt=Decimal("0")),
@@ -1258,6 +1462,14 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         sensitivity_top_n=_req_int(bt_tbl, "backtest", "sensitivity_top_n", min_val=1, max_val=50),
         min_viable_canary_trades=_req_int(bt_tbl, "backtest", "min_viable_canary_trades", min_val=1),
+        sharpe_annualization_days=_req_int(bt_tbl, "backtest", "sharpe_annualization_days", min_val=1),
+        sharpe_risk_free_rate_annual=_req_decimal(
+            bt_tbl, "backtest", "sharpe_risk_free_rate_annual", ge=Decimal("0"), lt=Decimal("1")
+        ),
+        bootstrap_iterations=_req_int(bt_tbl, "backtest", "bootstrap_iterations", min_val=100),
+        bootstrap_seed=_req_int(bt_tbl, "backtest", "bootstrap_seed", min_val=0),
+        regimes=regimes_cfg,
+        research_history=research_history_cfg,
     )
 
     cmp_strategies = _req_str_list(cmp_tbl, "comparison", "strategies")
@@ -1295,6 +1507,48 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         )
     _check_unique(tuple(p.label for p in presets), "comparison.ichimoku_presets.label")
 
+    raw_matrix = _require_key(cmp_tbl, "comparison", "timeframe_matrix")
+    if not isinstance(raw_matrix, list) or not raw_matrix:
+        raise ConfigError("comparison.timeframe_matrix must be a non-empty list of preset tables")
+    matrix_presets: list[TimeframePresetConfig] = []
+    for idx, m_tbl in enumerate(raw_matrix):
+        if not isinstance(m_tbl, dict):
+            raise ConfigError(f"comparison.timeframe_matrix[{idx}] must be a table")
+        m_sec = f"comparison.timeframe_matrix[{idx}]"
+        m_label = _req_str(m_tbl, m_sec, "label")
+        m_interval = _req_str(m_tbl, m_sec, "candle_interval")
+        if m_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+            raise ConfigError(
+                f"{m_sec}.candle_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+                f"got {m_interval!r}"
+            )
+        m_mtf = _req_bool(m_tbl, m_sec, "mtf_enabled")
+        m_reg_interval = _req_str(m_tbl, m_sec, "regime_interval")
+        if m_reg_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+            raise ConfigError(
+                f"{m_sec}.regime_interval must be one of {sorted(POLONIEX_CANDLE_INTERVAL_SECONDS)}, "
+                f"got {m_reg_interval!r}"
+            )
+        m_allow_reg = _req_bool(m_tbl, m_sec, "allow_regime_bar_entry")
+        if m_mtf:
+            m_iv_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[m_interval]
+            m_reg_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[m_reg_interval]
+            if m_reg_sec <= m_iv_sec or (m_reg_sec % m_iv_sec) != 0:
+                raise ConfigError(
+                    f"{m_sec}: regime_interval ({m_reg_interval}) must be a strictly larger integer "
+                    f"multiple of candle_interval ({m_interval}) when mtf_enabled = true"
+                )
+        matrix_presets.append(
+            TimeframePresetConfig(
+                label=m_label,
+                candle_interval=m_interval,
+                mtf_enabled=m_mtf,
+                regime_interval=m_reg_interval,
+                allow_regime_bar_entry=m_allow_reg,
+            )
+        )
+    _check_unique(tuple(p.label for p in matrix_presets), "comparison.timeframe_matrix.label")
+
     comparison = ComparisonConfig(
         strategies=cmp_strategies,
         report_path=_req_str(cmp_tbl, "comparison", "report_path"),
@@ -1308,6 +1562,8 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         weight_oos_positive_ratio=w_oos_p,
         profit_factor_cap=_req_decimal(cmp_tbl, "comparison", "profit_factor_cap", gt=Decimal("0")),
         ichimoku_presets=tuple(presets),
+        enable_timeframe_matrix=_req_bool(cmp_tbl, "comparison", "enable_timeframe_matrix"),
+        timeframe_matrix=tuple(matrix_presets),
     )
 
     opt_strategies = _req_str_list(opt_tbl, "optimizer", "strategies")
@@ -1324,6 +1580,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     opt_de_tbl = _require_section(opt_tbl, "dual_ema_adx")
     opt_ich_tbl = _require_section(opt_tbl, "ichimoku")
     opt_custom_tbl = _require_section(opt_tbl, "custom")
+    opt_psar_tbl = _require_section(opt_tbl, "parabolic_sar")
 
     raw_period_sets = _require_key(opt_ich_tbl, "optimizer.ichimoku", "period_sets")
     if not isinstance(raw_period_sets, list) or not raw_period_sets:
@@ -1386,11 +1643,33 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             "optimizer.dual_ema_adx: require at least one fast_ema_period < slow_ema_period pair"
         )
 
+    opt_psar_af_starts = _req_decimal_list(
+        opt_psar_tbl, "optimizer.parabolic_sar", "af_starts", gt=Decimal("0"), le=Decimal("1")
+    )
+    opt_psar_af_steps = _req_decimal_list(
+        opt_psar_tbl, "optimizer.parabolic_sar", "af_steps", gt=Decimal("0"), le=Decimal("1")
+    )
+    opt_psar_af_maxs = _req_decimal_list(
+        opt_psar_tbl, "optimizer.parabolic_sar", "af_maxs", gt=Decimal("0"), le=Decimal("1")
+    )
+    if not any(s <= m for s in opt_psar_af_starts for m in opt_psar_af_maxs):
+        raise ConfigError("optimizer.parabolic_sar: require at least one af_start <= af_max pair")
+
+    min_train_trades = _req_int(opt_tbl, "optimizer", "min_train_trades", min_val=1)
+    wf_mode = _req_str(opt_tbl, "optimizer", "walk_forward_mode").lower()
+    if wf_mode not in VALID_WALK_FORWARD_MODES:
+        raise ConfigError(
+            f"optimizer.walk_forward_mode must be one of {sorted(VALID_WALK_FORWARD_MODES)}, got {wf_mode!r}"
+        )
+    wf_min_train_trades = _req_int(
+        opt_tbl, "optimizer", "walk_forward_min_train_trades", min_val=1, max_val=min_train_trades
+    )
+
     optimizer = OptimizerConfig(
         strategies=opt_strategies,
         report_path=_req_str(opt_tbl, "optimizer", "report_path"),
         train_ratio=_req_decimal(opt_tbl, "optimizer", "train_ratio", gt=Decimal("0.3"), lt=Decimal("0.9")),
-        min_train_trades=_req_int(opt_tbl, "optimizer", "min_train_trades", min_val=1),
+        min_train_trades=min_train_trades,
         max_train_drawdown_pct=_req_decimal(
             opt_tbl, "optimizer", "max_train_drawdown_pct", gt=Decimal("0"), le=Decimal("100")
         ),
@@ -1404,6 +1683,19 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         caution_max_holdout_drawdown_pct=_req_decimal(
             opt_tbl, "optimizer", "caution_max_holdout_drawdown_pct", gt=Decimal("0"), le=Decimal("100")
         ),
+        min_holdout_trades=_req_int(opt_tbl, "optimizer", "min_holdout_trades", min_val=1),
+        min_holdout_sharpe=_req_decimal(opt_tbl, "optimizer", "min_holdout_sharpe"),
+        max_bootstrap_p_value=_req_decimal(
+            opt_tbl, "optimizer", "max_bootstrap_p_value", gt=Decimal("0"), le=Decimal("1")
+        ),
+        walk_forward_enabled=_req_bool(opt_tbl, "optimizer", "walk_forward_enabled"),
+        walk_forward_mode=wf_mode,
+        walk_forward_min_train_trades=wf_min_train_trades,
+        walk_forward_min_folds=_req_int(opt_tbl, "optimizer", "walk_forward_min_folds", min_val=1),
+        walk_forward_min_positive_fold_ratio=_req_decimal(
+            opt_tbl, "optimizer", "walk_forward_min_positive_fold_ratio", ge=Decimal("0"), le=Decimal("1")
+        ),
+        max_workers=_req_int(opt_tbl, "optimizer", "max_workers", min_val=1, max_val=32),
         donchian_ema=DonchianGridConfig(
             ema_periods=_req_int_list(opt_don_tbl, "optimizer.donchian_ema", "ema_periods", min_val=2),
             entry_lookbacks=opt_don_entries,
@@ -1458,6 +1750,14 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
                 opt_custom_tbl, "optimizer.custom", "trail_atr_multipliers", gt=Decimal("0")
             ),
         ),
+        parabolic_sar=ParabolicSarGridConfig(
+            trend_ema_periods=_req_int_list(
+                opt_psar_tbl, "optimizer.parabolic_sar", "trend_ema_periods", min_val=2
+            ),
+            af_starts=opt_psar_af_starts,
+            af_steps=opt_psar_af_steps,
+            af_maxs=opt_psar_af_maxs,
+        ),
     )
 
     return AgentConfig(
@@ -1473,4 +1773,53 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         backtest=backtest,
         comparison=comparison,
         optimizer=optimizer,
+    )
+
+
+def with_timeframe_preset(cfg: AgentConfig, preset: TimeframePresetConfig) -> AgentConfig:
+    """Return a cloned AgentConfig with timeframe intervals and derived walk-forward bars updated atomically."""
+    if preset.candle_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+        raise ConfigError(f"Unsupported preset candle_interval: {preset.candle_interval!r}")
+    if preset.regime_interval not in POLONIEX_CANDLE_INTERVAL_SECONDS:
+        raise ConfigError(f"Unsupported preset regime_interval: {preset.regime_interval!r}")
+
+    interval_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[preset.candle_interval]
+    regime_sec = POLONIEX_CANDLE_INTERVAL_SECONDS[preset.regime_interval]
+    if preset.mtf_enabled and (regime_sec <= interval_sec or (regime_sec % interval_sec) != 0):
+        raise ConfigError(
+            f"Preset {preset.label!r}: regime_interval ({preset.regime_interval}) must be a strictly "
+            f"larger integer multiple of candle_interval ({preset.candle_interval})"
+        )
+
+    wf_train_bars, wf_test_bars, wf_step_bars = _compute_walk_forward_bars(
+        train_days=cfg.backtest.walk_forward_train_days,
+        test_days=cfg.backtest.walk_forward_test_days,
+        step_days=cfg.backtest.walk_forward_step_days,
+        candle_interval=preset.candle_interval,
+        candle_interval_seconds=interval_sec,
+    )
+
+    return replace(
+        cfg,
+        exchange=replace(
+            cfg.exchange,
+            candle_interval=preset.candle_interval,
+            candle_interval_seconds=interval_sec,
+        ),
+        strategy=replace(
+            cfg.strategy,
+            mtf=replace(
+                cfg.strategy.mtf,
+                enabled=preset.mtf_enabled,
+                regime_interval=preset.regime_interval,
+                regime_interval_seconds=regime_sec,
+                allow_regime_bar_entry=preset.allow_regime_bar_entry,
+            ),
+        ),
+        backtest=replace(
+            cfg.backtest,
+            walk_forward_train_bars=wf_train_bars,
+            walk_forward_test_bars=wf_test_bars,
+            walk_forward_step_bars=wf_step_bars,
+        ),
     )

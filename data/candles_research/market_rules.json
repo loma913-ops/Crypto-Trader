@@ -1,0 +1,42 @@
+{
+  "BTC_USDT": {
+    "symbol": "BTC_USDT",
+    "base_asset": "BTC",
+    "quote_asset": "USDT",
+    "price_scale": 2,
+    "quantity_scale": 6,
+    "min_amount": "1",
+    "min_quantity": "0.000001",
+    "state": "NORMAL"
+  },
+  "ETH_USDT": {
+    "symbol": "ETH_USDT",
+    "base_asset": "ETH",
+    "quote_asset": "USDT",
+    "price_scale": 2,
+    "quantity_scale": 6,
+    "min_amount": "1",
+    "min_quantity": "0.000001",
+    "state": "NORMAL"
+  },
+  "LINK_USDT": {
+    "symbol": "LINK_USDT",
+    "base_asset": "LINK",
+    "quote_asset": "USDT",
+    "price_scale": 4,
+    "quantity_scale": 5,
+    "min_amount": "1",
+    "min_quantity": "0.00001",
+    "state": "NORMAL"
+  },
+  "SOL_USDT": {
+    "symbol": "SOL_USDT",
+    "base_asset": "SOL",
+    "quote_asset": "USDT",
+    "price_scale": 3,
+    "quantity_scale": 6,
+    "min_amount": "1",
+    "min_quantity": "0.000001",
+    "state": "NORMAL"
+  }
+}

@@ -1,67 +1,56 @@
-"""Anti-overfitting strategy parameter explorer (Train/Holdout split + L1 plateau stability)."""
+"""Anti-overfitting strategy parameter explorer (Train/Holdout split + L1 plateau + rolling WF)."""
 
 from __future__ import annotations
 
+import argparse
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Sequence
+
+from adapters.base import Candle, MarketRules
 
 from backtest.fetch_candles import load_cached_candles, load_cached_market_rules
 from backtest.run_backtest import (
     BacktestSummary,
-    align_candles,
+    PreparedStrategyCache,
+    apply_cli_overrides,
+    build_simulation_context,
     compute_buy_and_hold_benchmark,
     format_timeframe_label,
     load_regime_candles_if_enabled,
+    prepare_strategy_cache,
     resolve_aligned_start_bar,
     run_simulation,
 )
-from config import (
-    AgentConfig,
-    CustomStrategyConfig,
-    DonchianEmaConfig,
-    DualEmaAdxConfig,
-    IchimokuConfig,
-    KeltnerBreakoutConfig,
-    OptimizerConfig,
-    SupertrendRsiConfig,
-    load_config,
+from backtest.walk_forward import (
+    EvaluatedCandidate,
+    GridCandidate,
+    WalkForwardSummary,
+    build_grid_candidates,
+    compute_point_score,
+    l1_distance,
+    run_rolling_walk_forward,
+    score_plateau_candidates,
 )
+from config import AgentConfig, OptimizerConfig, load_config
 from core.strategies.base import TradingStrategy
-from core.strategies.custom import CustomStrategy
-from core.strategies.donchian_ema import DonchianEmaStrategy
-from core.strategies.dual_ema_adx import DualEmaAdxStrategy
-from core.strategies.ichimoku import IchimokuStrategy
-from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
 from core.strategies.registry import build_strategy
-from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 
-@dataclass(frozen=True)
-class GridCandidate:
-    """One discrete point in a strategy's coarse parameter grid."""
-
-    strategy_name: str
-    label: str
-    coords: tuple[int, ...]
-    strategy: TradingStrategy
-    toml_snippet: str
-
-
-@dataclass(frozen=True)
-class EvaluatedCandidate:
-    """Grid candidate evaluated on the Train window with L1 neighbor plateau stability."""
-
-    candidate: GridCandidate
-    train: BacktestSummary
-    point_score: Decimal
-    plateau_score: Decimal
-    neighbor_count: int
-    neighbor_profitable_ratio: Decimal
-    eligible: bool
-    ineligible_reasons: tuple[str, ...]
+__all__ = [
+    "EvaluatedCandidate",
+    "GridCandidate",
+    "HoldoutValidatedCandidate",
+    "build_grid_candidates",
+    "classify_holdout_verdict",
+    "compute_point_score",
+    "describe_holdout_significance_gaps",
+    "l1_distance",
+    "run_anti_overfitting_optimizer",
+    "score_plateau_candidates",
+]
 
 
 @dataclass(frozen=True)
@@ -73,72 +62,34 @@ class HoldoutValidatedCandidate:
     verdict: str
 
 
-def compute_point_score(summary: BacktestSummary, opt_cfg: OptimizerConfig) -> Decimal:
-    """Risk-adjusted Train score combining bounded Calmar Ratio and Profit Factor edge."""
-    clamped_calmar = max(
-        opt_cfg.calmar_score_min,
-        min(opt_cfg.calmar_score_max, summary.calmar_ratio),
-    )
-    clamped_pf = max(
-        Decimal("0"),
-        min(opt_cfg.profit_factor_score_max, summary.profit_factor),
-    )
-    return clamped_calmar + (clamped_pf - Decimal("1"))
+@dataclass(frozen=True)
+class _StrategyOptimizationOutput:
+    """Picklable per-strategy optimization and walk-forward result for parallel workers."""
+
+    strat_name: str
+    console_line: str
+    summary_line: str
+    detailed_lines: tuple[str, ...]
+    wf_summary: WalkForwardSummary | None
+    toml_lines: tuple[str, ...]
 
 
-def l1_distance(a: tuple[int, ...], b: tuple[int, ...]) -> int:
-    """Manhattan distance between two grid index coordinate tuples."""
-    return sum(abs(x - y) for x, y in zip(a, b, strict=True))
-
-
-def score_plateau_candidates(
-    raw_results: Sequence[tuple[GridCandidate, BacktestSummary]],
+def describe_holdout_significance_gaps(
+    holdout: BacktestSummary,
     opt_cfg: OptimizerConfig,
-) -> list[EvaluatedCandidate]:
-    """Rank candidates by L1-neighbor plateau stability rather than isolated single-point peaks."""
-    point_scores = [compute_point_score(summary, opt_cfg) for _, summary in raw_results]
-
-    evaluated: list[EvaluatedCandidate] = []
-    for idx, (cand, summary) in enumerate(raw_results):
-        neighbor_indices = [
-            j for j, (other, _) in enumerate(raw_results) if l1_distance(cand.coords, other.coords) <= 1
-        ]
-        n_count = len(neighbor_indices)
-        n_profitable = sum(
-            1 for j in neighbor_indices if raw_results[j][1].total_return_pct > Decimal("0")
-        )
-        n_prof_ratio = Decimal(n_profitable) / Decimal(n_count) if n_count else Decimal("0")
-        p_score = sum((point_scores[j] for j in neighbor_indices), Decimal("0")) / Decimal(n_count)
-
-        reasons: list[str] = []
-        if summary.trade_count < opt_cfg.min_train_trades:
-            reasons.append(f"trades<{opt_cfg.min_train_trades}")
-        if summary.max_drawdown_pct > opt_cfg.max_train_drawdown_pct:
-            reasons.append(f"dd>{opt_cfg.max_train_drawdown_pct}%")
-        if n_prof_ratio < opt_cfg.min_neighbor_profitable_ratio:
-            reasons.append(f"nbr_prof<{opt_cfg.min_neighbor_profitable_ratio:.0%}")
-        if summary.total_return_pct <= Decimal("0"):
-            reasons.append("train_return<=0")
-
-        evaluated.append(
-            EvaluatedCandidate(
-                candidate=cand,
-                train=summary,
-                point_score=point_scores[idx],
-                plateau_score=p_score,
-                neighbor_count=n_count,
-                neighbor_profitable_ratio=n_prof_ratio,
-                eligible=(len(reasons) == 0),
-                ineligible_reasons=tuple(reasons),
-            )
-        )
-
-    # Sort eligible plateaus first by plateau_score descending, then point_score descending
-    return sorted(
-        evaluated,
-        key=lambda e: (e.eligible, e.plateau_score, e.point_score),
-        reverse=True,
-    )
+) -> list[str]:
+    """Return human-readable reasons why a positive Holdout fails sample-size or significance gates."""
+    gaps: list[str] = []
+    if holdout.trade_count < opt_cfg.min_holdout_trades:
+        gaps.append(f"ho_trades<{opt_cfg.min_holdout_trades}")
+    if holdout.sharpe_ratio < opt_cfg.min_holdout_sharpe:
+        gaps.append(f"ho_sharpe<{opt_cfg.min_holdout_sharpe}")
+    if (
+        holdout.bootstrap_p_value is None
+        or holdout.bootstrap_p_value > opt_cfg.max_bootstrap_p_value
+    ):
+        gaps.append(f"ho_p>{opt_cfg.max_bootstrap_p_value}")
+    return gaps
 
 
 def classify_holdout_verdict(
@@ -151,7 +102,9 @@ def classify_holdout_verdict(
     if not ev.eligible:
         return "FAIL (NO_ROBUST_PLATEAU)"
     if holdout.total_return_pct > Decimal("0") and holdout.profit_factor > Decimal("1"):
-        return "PASS"
+        if not describe_holdout_significance_gaps(holdout, opt_cfg):
+            return "PASS"
+        return "CAUTION (LOW_SAMPLE_OR_SIGNIFICANCE)"
     if (
         holdout.total_return_pct > holdout_bh_return_pct
         and holdout.max_drawdown_pct <= opt_cfg.caution_max_holdout_drawdown_pct
@@ -160,243 +113,195 @@ def classify_holdout_verdict(
     return "FAIL (OOS_DEGRADATION)"
 
 
-def build_grid_candidates(strategy_name: str, cfg: AgentConfig) -> list[GridCandidate]:
-    """Generate all coarse grid candidates for a given strategy from agent_config.toml."""
-    common = cfg.strategy.common
+def _optimize_single_strategy(
+    strat_name: str,
+    cfg: AgentConfig,
+    candles_by_symbol: dict[str, list[Candle]],
+    regime_candles_by_symbol: dict[str, list[Candle]] | None,
+    market_rules: dict[str, MarketRules],
+    aligned_start: int,
+    split_bar: int,
+    total_bars: int,
+    holdout_bh_return_pct: Decimal,
+) -> _StrategyOptimizationOutput:
+    """Run Train grid plateau selection, Holdout validation, and optional WF for one strategy."""
     opt = cfg.optimizer
-    out: list[GridCandidate] = []
+    candidates = build_grid_candidates(strat_name, cfg)
+    if not candidates:
+        raise ValueError(f"Optimizer grid for {strat_name!r} produced zero valid candidates.")
 
-    if strategy_name == "donchian_ema":
-        g = opt.donchian_ema
-        for i_ema, ema_p in enumerate(g.ema_periods):
-            for i_ent, ent_lb in enumerate(g.entry_lookbacks):
-                for i_ext, ext_lb in enumerate(g.exit_lookbacks):
-                    if ext_lb >= ent_lb:
-                        continue
-                    params = DonchianEmaConfig(
-                        ema_period=ema_p,
-                        donchian_entry_lookback=ent_lb,
-                        donchian_exit_lookback=ext_lb,
-                    )
-                    toml = (
-                        "[strategy.donchian_ema]\n"
-                        f"ema_period = {ema_p}\n"
-                        f"donchian_entry_lookback = {ent_lb}\n"
-                        f"donchian_exit_lookback = {ext_lb}"
-                    )
-                    out.append(
-                        GridCandidate(
-                            strategy_name=strategy_name,
-                            label=f"ema={ema_p}, ent={ent_lb}, ext={ext_lb}",
-                            coords=(i_ema, i_ent, i_ext),
-                            strategy=DonchianEmaStrategy(params, common),
-                            toml_snippet=toml,
-                        )
-                    )
-        return out
+    sim_ctx = build_simulation_context(
+        config=cfg,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+    )
+    prep_by_label: dict[str, PreparedStrategyCache] = {
+        cand.label: prepare_strategy_cache(
+            config=cfg,
+            strategy=cand.strategy,
+            candles_by_symbol=candles_by_symbol,
+            regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+        )
+        for cand in candidates
+    }
+    raw_train: list[tuple[GridCandidate, BacktestSummary]] = []
+    for cand in candidates:
+        tr_res = run_simulation(
+            config=cfg,
+            strategy=cand.strategy,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+            start_bar_offset=aligned_start,
+            end_bar_offset=split_bar,
+            regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+            prepared_cache=prep_by_label[cand.label],
+        )
+        raw_train.append((cand, tr_res))
 
-    if strategy_name == "keltner_breakout":
-        g = opt.keltner_breakout
-        ch_atr = cfg.strategy.keltner_breakout.channel_atr_period
-        for i_t, t_ema in enumerate(g.trend_ema_periods):
-            for i_c, c_ema in enumerate(g.channel_ema_periods):
-                for i_u, u_mult in enumerate(g.upper_atr_multipliers):
-                    for i_e, e_mult in enumerate(g.exit_atr_multipliers):
-                        params = KeltnerBreakoutConfig(
-                            trend_ema_period=t_ema,
-                            channel_ema_period=c_ema,
-                            channel_atr_period=ch_atr,
-                            upper_atr_multiplier=u_mult,
-                            exit_atr_multiplier=e_mult,
-                        )
-                        toml = (
-                            "[strategy.keltner_breakout]\n"
-                            f"trend_ema_period = {t_ema}\n"
-                            f"channel_ema_period = {c_ema}\n"
-                            f"channel_atr_period = {ch_atr}\n"
-                            f'upper_atr_multiplier = "{u_mult}"\n'
-                            f'exit_atr_multiplier = "{e_mult}"'
-                        )
-                        out.append(
-                            GridCandidate(
-                                strategy_name=strategy_name,
-                                label=f"t_ema={t_ema}, c_ema={c_ema}, up={u_mult}, ex={e_mult}",
-                                coords=(i_t, i_c, i_u, i_e),
-                                strategy=KeltnerBreakoutStrategy(params, common),
-                                toml_snippet=toml,
-                            )
-                        )
-        return out
+    ranked_train = score_plateau_candidates(raw_train, opt)
+    prof_count = sum(1 for _, r in raw_train if r.total_return_pct > Decimal("0"))
+    elig_count = sum(1 for e in ranked_train if e.eligible)
 
-    if strategy_name == "supertrend_rsi":
-        g = opt.supertrend_rsi
-        rsi_p = cfg.strategy.supertrend_rsi.rsi_period
-        fresh = cfg.strategy.supertrend_rsi.require_fresh_flip
-        for i_t, t_ema in enumerate(g.trend_ema_periods):
-            for i_a, st_atr in enumerate(g.st_atr_periods):
-                for i_m, st_mult in enumerate(g.st_multipliers):
-                    for i_rmin, r_min in enumerate(g.rsi_mins):
-                        for i_rmax, r_max in enumerate(g.rsi_maxs):
-                            if r_min >= r_max:
-                                continue
-                            params = SupertrendRsiConfig(
-                                trend_ema_period=t_ema,
-                                st_atr_period=st_atr,
-                                st_multiplier=st_mult,
-                                rsi_period=rsi_p,
-                                rsi_min=r_min,
-                                rsi_max=r_max,
-                                require_fresh_flip=fresh,
-                            )
-                            toml = (
-                                "[strategy.supertrend_rsi]\n"
-                                f"trend_ema_period = {t_ema}\n"
-                                f"st_atr_period = {st_atr}\n"
-                                f'st_multiplier = "{st_mult}"\n'
-                                f"rsi_period = {rsi_p}\n"
-                                f'rsi_min = "{r_min}"\n'
-                                f'rsi_max = "{r_max}"\n'
-                                f"require_fresh_flip = {'true' if fresh else 'false'}"
-                            )
-                            out.append(
-                                GridCandidate(
-                                    strategy_name=strategy_name,
-                                    label=f"t_ema={t_ema}, st={st_atr}x{st_mult}, rsi={r_min}-{r_max}",
-                                    coords=(i_t, i_a, i_m, i_rmin, i_rmax),
-                                    strategy=SupertrendRsiStrategy(params, common),
-                                    toml_snippet=toml,
-                                )
-                            )
-        return out
+    base_strat = build_strategy(cfg.strategy, strat_name)
+    base_prep = prepare_strategy_cache(
+        config=cfg,
+        strategy=base_strat,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+    )
+    base_train = run_simulation(
+        config=cfg,
+        strategy=base_strat,
+        candles_by_symbol=candles_by_symbol,
+        market_rules=market_rules,
+        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        start_bar_offset=aligned_start,
+        end_bar_offset=split_bar,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+        prepared_cache=base_prep,
+    )
+    base_hold = run_simulation(
+        config=cfg,
+        strategy=base_strat,
+        candles_by_symbol=candles_by_symbol,
+        market_rules=market_rules,
+        initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+        start_bar_offset=split_bar,
+        end_bar_offset=total_bars,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+        prepared_cache=base_prep,
+    )
 
-    if strategy_name == "dual_ema_adx":
-        g = opt.dual_ema_adx
-        adx_p = cfg.strategy.dual_ema_adx.adx_period
-        fresh = cfg.strategy.dual_ema_adx.require_fresh_signal
-        for i_t, t_ema in enumerate(g.trend_ema_periods):
-            for i_f, f_ema in enumerate(g.fast_ema_periods):
-                for i_s, s_ema in enumerate(g.slow_ema_periods):
-                    if f_ema >= s_ema:
-                        continue
-                    for i_adx, adx_th in enumerate(g.adx_thresholds):
-                        params = DualEmaAdxConfig(
-                            trend_ema_period=t_ema,
-                            fast_ema_period=f_ema,
-                            slow_ema_period=s_ema,
-                            adx_period=adx_p,
-                            adx_threshold=adx_th,
-                            require_fresh_signal=fresh,
-                        )
-                        toml = (
-                            "[strategy.dual_ema_adx]\n"
-                            f"trend_ema_period = {t_ema}\n"
-                            f"fast_ema_period = {f_ema}\n"
-                            f"slow_ema_period = {s_ema}\n"
-                            f"adx_period = {adx_p}\n"
-                            f'adx_threshold = "{adx_th}"\n'
-                            f"require_fresh_signal = {'true' if fresh else 'false'}"
-                        )
-                        out.append(
-                            GridCandidate(
-                                strategy_name=strategy_name,
-                                label=f"t_ema={t_ema}, ema={f_ema}/{s_ema}, adx>={adx_th}",
-                                coords=(i_t, i_f, i_s, i_adx),
-                                strategy=DualEmaAdxStrategy(params, common),
-                                toml_snippet=toml,
-                            )
-                        )
-        return out
+    top_n = ranked_train[: opt.top_candidates_to_show]
+    validated_top: list[HoldoutValidatedCandidate] = []
+    for ev in top_n:
+        h_res = run_simulation(
+            config=cfg,
+            strategy=ev.candidate.strategy,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+            start_bar_offset=split_bar,
+            end_bar_offset=total_bars,
+            regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+            prepared_cache=prep_by_label[ev.candidate.label],
+        )
+        verdict = classify_holdout_verdict(ev, h_res, holdout_bh_return_pct, opt)
+        validated_top.append(HoldoutValidatedCandidate(evaluated=ev, holdout=h_res, verdict=verdict))
 
-    if strategy_name == "ichimoku":
-        g = opt.ichimoku
-        for i_ps, ps in enumerate(g.period_sets):
-            for i_fk, fk in enumerate(g.require_bullish_future_kumo):
-                for i_ch, ch in enumerate(g.require_chikou_above_price):
-                    for i_ex, ex_mode in enumerate(g.exit_modes):
-                        params = IchimokuConfig(
-                            tenkan_period=ps.tenkan_period,
-                            kijun_period=ps.kijun_period,
-                            senkou_b_period=ps.senkou_b_period,
-                            displacement=ps.displacement,
-                            require_bullish_future_kumo=fk,
-                            require_chikou_above_price=ch,
-                            exit_mode=ex_mode,
-                        )
-                        toml = (
-                            "[strategy.ichimoku]\n"
-                            f"tenkan_period = {ps.tenkan_period}\n"
-                            f"kijun_period = {ps.kijun_period}\n"
-                            f"senkou_b_period = {ps.senkou_b_period}\n"
-                            f"displacement = {ps.displacement}\n"
-                            f"require_bullish_future_kumo = {'true' if fk else 'false'}\n"
-                            f"require_chikou_above_price = {'true' if ch else 'false'}\n"
-                            f'exit_mode = "{ex_mode}"'
-                        )
-                        out.append(
-                            GridCandidate(
-                                strategy_name=strategy_name,
-                                label=f"{ps.label}, fk={int(fk)}, ch={int(ch)}, ex={ex_mode}",
-                                coords=(i_ps, i_fk, i_ch, i_ex),
-                                strategy=IchimokuStrategy(params, common),
-                                toml_snippet=toml,
-                            )
-                        )
-        return out
+    best = validated_top[0]
+    b_ev = best.evaluated
+    b_tr = b_ev.train
+    b_ho = best.holdout
 
-    if strategy_name == "custom":
-        g = opt.custom
-        base = cfg.strategy.custom
-        for i_t, t_ema in enumerate(g.trend_ema_periods):
-            for i_m, st_mult in enumerate(g.st_multipliers):
-                for i_a, adx_min in enumerate(g.adx_mins):
-                    for i_tr, trail_mult in enumerate(g.trail_atr_multipliers):
-                        params = CustomStrategyConfig(
-                            trend_ema_period=t_ema,
-                            st_atr_period=base.st_atr_period,
-                            st_multiplier=st_mult,
-                            rsi_period=base.rsi_period,
-                            rsi_min=base.rsi_min,
-                            rsi_max=base.rsi_max,
-                            adx_period=base.adx_period,
-                            adx_min=adx_min,
-                            require_di_bullish=base.require_di_bullish,
-                            require_fresh_flip=base.require_fresh_flip,
-                            trail_atr_multiplier=trail_mult,
-                            trail_step1_r=base.trail_step1_r,
-                            trail_step1_atr_multiplier=base.trail_step1_atr_multiplier,
-                            trail_step2_r=base.trail_step2_r,
-                            trail_step2_atr_multiplier=base.trail_step2_atr_multiplier,
-                        )
-                        toml = (
-                            "[strategy.custom]\n"
-                            f"trend_ema_period = {t_ema}\n"
-                            f"st_atr_period = {base.st_atr_period}\n"
-                            f'st_multiplier = "{st_mult}"\n'
-                            f"rsi_period = {base.rsi_period}\n"
-                            f'rsi_min = "{base.rsi_min}"\n'
-                            f'rsi_max = "{base.rsi_max}"\n'
-                            f"adx_period = {base.adx_period}\n"
-                            f'adx_min = "{adx_min}"\n'
-                            f"require_di_bullish = {'true' if base.require_di_bullish else 'false'}\n"
-                            f"require_fresh_flip = {'true' if base.require_fresh_flip else 'false'}\n"
-                            f'trail_atr_multiplier = "{trail_mult}"\n'
-                            f'trail_step1_r = "{base.trail_step1_r}"\n'
-                            f'trail_step1_atr_multiplier = "{base.trail_step1_atr_multiplier}"\n'
-                            f'trail_step2_r = "{base.trail_step2_r}"\n'
-                            f'trail_step2_atr_multiplier = "{base.trail_step2_atr_multiplier}"'
-                        )
-                        out.append(
-                            GridCandidate(
-                                strategy_name=strategy_name,
-                                label=f"t_ema={t_ema}, st={st_mult}, adx>={adx_min}, trail={trail_mult}",
-                                coords=(i_t, i_m, i_a, i_tr),
-                                strategy=CustomStrategy(params, common),
-                                toml_snippet=toml,
-                            )
-                        )
-        return out
+    b_ho_p = f"{b_ho.bootstrap_p_value:.3f}" if b_ho.bootstrap_p_value is not None else "N/A"
+    console_line = (
+        f"  {strat_name:<17} GridProf={prof_count:2d}/{len(candidates):2d} (Elig={elig_count:2d}) | "
+        f"BaseHold={base_hold.total_return_pct:+6.2f}% | "
+        f"TopPlateau=[{b_ev.candidate.label}] "
+        f"Train={b_tr.total_return_pct:+6.2f}%(PF={b_tr.profit_factor:.2f}) -> "
+        f"Holdout={b_ho.total_return_pct:+6.2f}%(DD={b_ho.max_drawdown_pct:5.2f}%,PF={b_ho.profit_factor:.2f},S={b_ho.sharpe_ratio:.2f},p={b_ho_p}) | {best.verdict}"
+    )
+    summary_line = (
+        f"| `{strat_name}` | {prof_count}/{len(candidates)} ({elig_count} robust) | "
+        f"{base_hold.total_return_pct:+.2f}% (DD {base_hold.max_drawdown_pct:.1f}%) | "
+        f"`{b_ev.candidate.label}` | "
+        f"{b_tr.total_return_pct:+.2f}% / {b_tr.max_drawdown_pct:.1f}% / {b_tr.profit_factor:.2f} | "
+        f"{b_ho.total_return_pct:+.2f}% / {b_ho.max_drawdown_pct:.1f}% / {b_ho.profit_factor:.2f} / {b_ho.sharpe_ratio:.2f} / {b_ho_p} / ${b_ho.pnl_excl_top3_usdt:+.2f} | "
+        f"**{best.verdict}** |"
+    )
 
-    raise ValueError(f"Unsupported optimizer strategy: {strategy_name!r}")
+    base_ho_p = f"{base_hold.bootstrap_p_value:.3f}" if base_hold.bootstrap_p_value is not None else "N/A"
+    detailed_lines: list[str] = [
+        "",
+        f"### `{strat_name}` (Grid: {len(candidates)} variants, {prof_count} profitable on Train, {elig_count} passed all guardrails)",
+        "",
+        "| Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Sharpe, p-val, Trades, ExclTop3) | Verdict |",
+        "| --- | --- | --- | --- | --- | --- |",
+        f"| *Current Config* | N/A | N/A | {base_train.total_return_pct:+.2f}% ({base_train.max_drawdown_pct:.1f}%, PF {base_train.profit_factor:.2f}, {base_train.trade_count}t) | "
+        f"{base_hold.total_return_pct:+.2f}% ({base_hold.max_drawdown_pct:.1f}%, PF {base_hold.profit_factor:.2f}, S {base_hold.sharpe_ratio:.2f}, p={base_ho_p}, {base_hold.trade_count}t, ${base_hold.pnl_excl_top3_usdt:+.2f}) | BASELINE |",
+    ]
+    for item in validated_top:
+        ev = item.evaluated
+        tr = ev.train
+        ho = item.holdout
+        ho_p = f"{ho.bootstrap_p_value:.3f}" if ho.bootstrap_p_value is not None else "N/A"
+        if not ev.eligible:
+            status_note = f"{item.verdict} ({', '.join(ev.ineligible_reasons)})"
+        elif item.verdict == "CAUTION (LOW_SAMPLE_OR_SIGNIFICANCE)":
+            sig_gaps = describe_holdout_significance_gaps(ho, opt)
+            status_note = f"{item.verdict} ({', '.join(sig_gaps)})"
+        else:
+            status_note = item.verdict
+        detailed_lines.append(
+            f"| `{ev.candidate.label}` | {ev.plateau_score:.2f} | {ev.neighbor_profitable_ratio * 100:.0f}% ({ev.neighbor_count}) | "
+            f"{tr.total_return_pct:+.2f}% ({tr.max_drawdown_pct:.1f}%, PF {tr.profit_factor:.2f}, {tr.trade_count}t) | "
+            f"{ho.total_return_pct:+.2f}% ({ho.max_drawdown_pct:.1f}%, PF {ho.profit_factor:.2f}, S {ho.sharpe_ratio:.2f}, p={ho_p}, {ho.trade_count}t, ${ho.pnl_excl_top3_usdt:+.2f}) | "
+            f"{status_note} |"
+        )
+
+    wf_summary: WalkForwardSummary | None = None
+    if opt.walk_forward_enabled:
+        wf_summary = run_rolling_walk_forward(
+            cfg=cfg,
+            strategy_name=strat_name,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            common_ts=sim_ctx.common_ts,
+            aligned_start=aligned_start,
+            regime_candles_by_symbol=regime_candles_by_symbol,
+            candidates=candidates,
+            sim_context=sim_ctx,
+            prepared_by_label=prep_by_label,
+            baseline_prepared=base_prep,
+        )
+
+    toml_lines: list[str] = []
+    if best.verdict.startswith("PASS") or best.verdict.startswith("CAUTION"):
+        toml_lines = [
+            f"### `{strat_name}` ({best.verdict})",
+            "",
+            "```toml",
+            b_ev.candidate.toml_snippet,
+            "```",
+            "",
+        ]
+
+    return _StrategyOptimizationOutput(
+        strat_name=strat_name,
+        console_line=console_line,
+        summary_line=summary_line,
+        detailed_lines=tuple(detailed_lines),
+        wf_summary=wf_summary,
+        toml_lines=tuple(toml_lines),
+    )
 
 
 def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
@@ -409,7 +314,13 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
         for sym in cfg.exchange.watchlist
     }
     regime_candles_by_symbol = load_regime_candles_if_enabled(cfg)
-    common_ts, index_by_sym = align_candles(candles_by_symbol)
+    sim_ctx = build_simulation_context(
+        config=cfg,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+    )
+    common_ts = sim_ctx.common_ts
+    index_by_sym = sim_ctx.index_by_sym
     total_bars = len(common_ts)
 
     grids_by_strat: dict[str, list[GridCandidate]] = {
@@ -472,144 +383,110 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
         f"- **Execution Model:** Strict next-bar-open (`candles[t+1].open +/- slippage`), net-liquidation end valuation",
         f"- **Train Window ({opt.train_ratio * 100:.0f}%):** `{train_start_dt}` to `{train_end_dt}` ({split_bar - aligned_start} bars) | Equal-Weight B&H: `{train_bh.basket_return_pct:+.2f}%` (MaxDD `{train_bh.basket_max_drawdown_pct:.2f}%`)",
         f"- **Untouched Holdout Window ({(Decimal('1') - opt.train_ratio) * 100:.0f}%):** `{hold_start_dt}` to `{hold_end_dt}` ({total_bars - split_bar} bars) | Equal-Weight B&H: `{holdout_bh.basket_return_pct:+.2f}%` (MaxDD `{holdout_bh.basket_max_drawdown_pct:.2f}%`)",
-        f"- **Anti-Overfitting Guardrails:** `min_train_trades >= {opt.min_train_trades}`, `max_train_drawdown <= {opt.max_train_drawdown_pct}%`, `neighbor_profitable_ratio >= {opt.min_neighbor_profitable_ratio:.0%}`, ranked strictly by L1-neighbor `plateau_score` on Train only (Holdout is NEVER used for selection).",
+        f"- **Anti-Overfitting Guardrails:** `min_train_trades >= {opt.min_train_trades}`, `max_train_drawdown <= {opt.max_train_drawdown_pct}%`, `neighbor_profitable_ratio >= {opt.min_neighbor_profitable_ratio:.0%}`, `min_holdout_trades >= {opt.min_holdout_trades}`, `min_holdout_sharpe >= {opt.min_holdout_sharpe}`, `max_bootstrap_p_value <= {opt.max_bootstrap_p_value}`, ranked strictly by L1-neighbor `plateau_score` on Train only (Holdout is NEVER used for selection).",
         "- **Important:** This script is strictly read-only and never modifies `config/agent_config.toml`. Review the unseen Holdout verdicts before manually adopting any parameter block.",
         "",
         "## 1. Cross-Strategy Summary (Train-Selected Plateau vs. Untouched Holdout)",
         "",
-        "| Strategy | Grid Profitable (Train) | Current Config Holdout | Best Plateau Candidate (Selected on Train) | Train Ret / MaxDD / PF | Holdout Ret / MaxDD / PF / ExclTop3 | Verdict |",
+        "| Strategy | Grid Profitable (Train) | Current Config Holdout | Best Plateau Candidate (Selected on Train) | Train Ret / MaxDD / PF | Holdout Ret / MaxDD / PF / Sharpe / p-val / ExclTop3 | Verdict |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
 
     detailed_sections: list[str] = []
+    wf_summaries: list[WalkForwardSummary] = []
     toml_recommendations: list[str] = []
 
     print(
         f"=== Anti-Overfitting Optimizer (Train {train_start_dt}..{train_end_dt} B&H {train_bh.basket_return_pct:+.2f}% | "
-        f"Holdout {hold_start_dt}..{hold_end_dt} B&H {holdout_bh.basket_return_pct:+.2f}%) ==="
+        f"Holdout {hold_start_dt}..{hold_end_dt} B&H {holdout_bh.basket_return_pct:+.2f}%) ===",
+        flush=True,
     )
 
-    for strat_name in opt.strategies:
-        candidates = grids_by_strat[strat_name]
-        if not candidates:
-            raise ValueError(f"Optimizer grid for {strat_name!r} produced zero valid candidates.")
-        raw_train: list[tuple[GridCandidate, BacktestSummary]] = []
-        for cand in candidates:
-            tr_res = run_simulation(
-                config=cfg,
-                strategy=cand.strategy,
-                candles_by_symbol=candles_by_symbol,
-                market_rules=market_rules,
-                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-                start_bar_offset=aligned_start,
-                end_bar_offset=split_bar,
-                regime_candles_by_symbol=regime_candles_by_symbol,
+    strategy_outputs: list[_StrategyOptimizationOutput] = []
+    worker_count = min(opt.max_workers, len(opt.strategies))
+    if worker_count > 1:
+        try:
+            with ProcessPoolExecutor(max_workers=worker_count) as pool:
+                futures = [
+                    pool.submit(
+                        _optimize_single_strategy,
+                        strat_name,
+                        cfg,
+                        candles_by_symbol,
+                        regime_candles_by_symbol,
+                        market_rules,
+                        aligned_start,
+                        split_bar,
+                        total_bars,
+                        holdout_bh.basket_return_pct,
+                    )
+                    for strat_name in opt.strategies
+                ]
+                for fut in futures:
+                    out = fut.result()
+                    strategy_outputs.append(out)
+                    print(out.console_line, flush=True)
+        except (PermissionError, OSError) as exc:
+            print(f"Multiprocessing unavailable ({exc}); falling back to sequential execution.", flush=True)
+            strategy_outputs.clear()
+
+    if not strategy_outputs:
+        for strat_name in opt.strategies:
+            out = _optimize_single_strategy(
+                strat_name,
+                cfg,
+                candles_by_symbol,
+                regime_candles_by_symbol,
+                market_rules,
+                aligned_start,
+                split_bar,
+                total_bars,
+                holdout_bh.basket_return_pct,
             )
-            raw_train.append((cand, tr_res))
+            strategy_outputs.append(out)
+            print(out.console_line, flush=True)
 
-        ranked_train = score_plateau_candidates(raw_train, opt)
-        prof_count = sum(1 for _, r in raw_train if r.total_return_pct > Decimal("0"))
-        elig_count = sum(1 for e in ranked_train if e.eligible)
-
-        # Evaluate current configured baseline on Train and Holdout for direct comparison
-        base_strat = baselines_by_strat[strat_name]
-        base_train = run_simulation(
-            config=cfg,
-            strategy=base_strat,
-            candles_by_symbol=candles_by_symbol,
-            market_rules=market_rules,
-            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-            start_bar_offset=aligned_start,
-            end_bar_offset=split_bar,
-            regime_candles_by_symbol=regime_candles_by_symbol,
-        )
-        base_hold = run_simulation(
-            config=cfg,
-            strategy=base_strat,
-            candles_by_symbol=candles_by_symbol,
-            market_rules=market_rules,
-            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-            start_bar_offset=split_bar,
-            end_bar_offset=total_bars,
-            regime_candles_by_symbol=regime_candles_by_symbol,
-        )
-
-        # Evaluate ONLY the top N Train-selected plateau candidates once on the untouched Holdout
-        top_n = ranked_train[: opt.top_candidates_to_show]
-        validated_top: list[HoldoutValidatedCandidate] = []
-        for ev in top_n:
-            h_res = run_simulation(
-                config=cfg,
-                strategy=ev.candidate.strategy,
-                candles_by_symbol=candles_by_symbol,
-                market_rules=market_rules,
-                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-                start_bar_offset=split_bar,
-                end_bar_offset=total_bars,
-                regime_candles_by_symbol=regime_candles_by_symbol,
-            )
-            verdict = classify_holdout_verdict(ev, h_res, holdout_bh.basket_return_pct, opt)
-            validated_top.append(HoldoutValidatedCandidate(evaluated=ev, holdout=h_res, verdict=verdict))
-
-        best = validated_top[0]
-        b_ev = best.evaluated
-        b_tr = b_ev.train
-        b_ho = best.holdout
-
-        print(
-            f"  {strat_name:<17} GridProf={prof_count:2d}/{len(candidates):2d} (Elig={elig_count:2d}) | "
-            f"BaseHold={base_hold.total_return_pct:+6.2f}% | "
-            f"TopPlateau=[{b_ev.candidate.label}] "
-            f"Train={b_tr.total_return_pct:+6.2f}%(PF={b_tr.profit_factor:.2f}) -> "
-            f"Holdout={b_ho.total_return_pct:+6.2f}%(DD={b_ho.max_drawdown_pct:5.2f}%,PF={b_ho.profit_factor:.2f}) | {best.verdict}"
-        )
-
-        lines.append(
-            f"| `{strat_name}` | {prof_count}/{len(candidates)} ({elig_count} robust) | "
-            f"{base_hold.total_return_pct:+.2f}% (DD {base_hold.max_drawdown_pct:.1f}%) | "
-            f"`{b_ev.candidate.label}` | "
-            f"{b_tr.total_return_pct:+.2f}% / {b_tr.max_drawdown_pct:.1f}% / {b_tr.profit_factor:.2f} | "
-            f"{b_ho.total_return_pct:+.2f}% / {b_ho.max_drawdown_pct:.1f}% / {b_ho.profit_factor:.2f} / ${b_ho.pnl_excl_top3_usdt:+.2f} | "
-            f"**{best.verdict}** |"
-        )
-
-        detailed_sections.extend([
-            "",
-            f"### `{strat_name}` (Grid: {len(candidates)} variants, {prof_count} profitable on Train, {elig_count} passed all guardrails)",
-            "",
-            "| Candidate | Plateau Score | Nbr Prof% | Train Ret (MaxDD, PF, Trades) | Unseen Holdout Ret (MaxDD, PF, Trades, ExclTop3) | Verdict |",
-            "| --- | --- | --- | --- | --- | --- |",
-            f"| *Current Config* | N/A | N/A | {base_train.total_return_pct:+.2f}% ({base_train.max_drawdown_pct:.1f}%, PF {base_train.profit_factor:.2f}, {base_train.trade_count}t) | "
-            f"{base_hold.total_return_pct:+.2f}% ({base_hold.max_drawdown_pct:.1f}%, PF {base_hold.profit_factor:.2f}, {base_hold.trade_count}t, ${base_hold.pnl_excl_top3_usdt:+.2f}) | BASELINE |",
-        ])
-        for item in validated_top:
-            ev = item.evaluated
-            tr = ev.train
-            ho = item.holdout
-            status_note = item.verdict if ev.eligible else f"{item.verdict} ({', '.join(ev.ineligible_reasons)})"
-            detailed_sections.append(
-                f"| `{ev.candidate.label}` | {ev.plateau_score:.2f} | {ev.neighbor_profitable_ratio * 100:.0f}% ({ev.neighbor_count}) | "
-                f"{tr.total_return_pct:+.2f}% ({tr.max_drawdown_pct:.1f}%, PF {tr.profit_factor:.2f}, {tr.trade_count}t) | "
-                f"{ho.total_return_pct:+.2f}% ({ho.max_drawdown_pct:.1f}%, PF {ho.profit_factor:.2f}, {ho.trade_count}t, ${ho.pnl_excl_top3_usdt:+.2f}) | "
-                f"{status_note} |"
-            )
-
-        if best.verdict.startswith("PASS") or best.verdict.startswith("CAUTION"):
-            toml_recommendations.extend([
-                f"### `{strat_name}` ({best.verdict})",
-                "",
-                "```toml",
-                b_ev.candidate.toml_snippet,
-                "```",
-                "",
-            ])
+    for out in strategy_outputs:
+        lines.append(out.summary_line)
+        detailed_sections.extend(out.detailed_lines)
+        if out.wf_summary is not None:
+            wf_summaries.append(out.wf_summary)
+        toml_recommendations.extend(out.toml_lines)
 
     lines.extend([
         "",
         "## 2. Per-Strategy Top Plateau Candidates vs. Current Config",
         *detailed_sections,
+    ])
+
+    if opt.walk_forward_enabled:
+        lines.extend([
+            "",
+            f"## 3. Strategy-Agnostic Walk-Forward Summary ({opt.walk_forward_mode.capitalize()}, "
+            f"{cfg.backtest.walk_forward_train_days}d Train -> {cfg.backtest.walk_forward_test_days}d Test, "
+            f"Min Train Trades={opt.walk_forward_min_train_trades})",
+            "",
+            "| Strategy | Folds | Positive Folds | Compounded Blind OOS | Avg OOS Sharpe | Worst Fold MaxDD | Fallbacks | WF Gate |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ])
+        for wf in wf_summaries:
+            n_folds = len(wf.folds)
+            wf_pass = (
+                n_folds >= opt.walk_forward_min_folds
+                and wf.positive_fold_ratio >= opt.walk_forward_min_positive_fold_ratio
+                and wf.compounded_oos_return_pct > Decimal("0")
+            )
+            gate_label = "PASS" if wf_pass else "CAUTION"
+            lines.append(
+                f"| `{wf.strategy_name}` | {n_folds} | {wf.positive_folds}/{n_folds} ({wf.positive_fold_ratio * 100:.0f}%) | "
+                f"{wf.compounded_oos_return_pct:+.2f}% | {wf.avg_oos_sharpe:.2f} | {wf.worst_oos_dd_pct:.2f}% | "
+                f"{wf.fallback_count} | **{gate_label}** |"
+            )
+
+    toml_sec_num = 4 if opt.walk_forward_enabled else 3
+    lines.extend([
         "",
-        "## 3. Candidate TOML Blocks for Human Review (PASS / CAUTION Only)",
+        f"## {toml_sec_num}. Candidate TOML Blocks for Human Review (PASS / CAUTION Only)",
         "",
     ])
     if toml_recommendations:
@@ -627,5 +504,18 @@ def run_anti_overfitting_optimizer(config: AgentConfig | None = None) -> Path:
     return report_file
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run anti-overfitting Train/Holdout and walk-forward optimizer.")
+    parser.add_argument("--candles-dir", default=None, help="Override cached candles directory.")
+    parser.add_argument("--watchlist", default=None, help="Comma-separated symbol watchlist override.")
+    args = parser.parse_args()
+    cfg = apply_cli_overrides(
+        load_config(),
+        candles_dir=args.candles_dir,
+        watchlist_csv=args.watchlist,
+    )
+    run_anti_overfitting_optimizer(cfg)
+
+
 if __name__ == "__main__":
-    run_anti_overfitting_optimizer()
+    main()

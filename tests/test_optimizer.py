@@ -1,7 +1,9 @@
 """Unit tests for anti-overfitting plateau scoring, spike rejection, and holdout verdicts."""
 
+from dataclasses import replace
 from decimal import Decimal
 
+from adapters.base import Candle, MarketRules
 from backtest.optimize_strategies import (
     GridCandidate,
     build_grid_candidates,
@@ -9,7 +11,9 @@ from backtest.optimize_strategies import (
     score_plateau_candidates,
 )
 from backtest.run_backtest import BacktestSummary
+from backtest.walk_forward import run_rolling_walk_forward
 from config import load_config
+from core.strategies.donchian_ema import DonchianEmaStrategy
 
 
 def _summary(
@@ -18,6 +22,8 @@ def _summary(
     calmar: str = "0.5",
     pf: str = "1.2",
     trades: int = 40,
+    sharpe: str = "1.0",
+    p_val: str | None = "0.01",
 ) -> BacktestSummary:
     return BacktestSummary(
         strategy_name="test",
@@ -42,6 +48,8 @@ def _summary(
         skipped_insufficient_reserve=0,
         trades_by_symbol={},
         bars_evaluated=2000,
+        sharpe_ratio=Decimal(sharpe),
+        bootstrap_p_value=Decimal(p_val) if p_val is not None else None,
     )
 
 
@@ -109,3 +117,129 @@ def test_guardrails_and_holdout_verdicts() -> None:
         classify_holdout_verdict(by_label["low_trades"], _summary("10", pf="1.5"), Decimal("-10"), cfg.optimizer)
         == "FAIL (NO_ROBUST_PLATEAU)"
     )
+
+    # New significance & sample-size Holdout gates downgrade weak PASS to CAUTION
+    assert (
+        classify_holdout_verdict(
+            by_label["valid"],
+            _summary("5", pf="1.2", trades=10, sharpe="1.0", p_val="0.01"),
+            Decimal("-10"),
+            cfg.optimizer,
+        )
+        == "CAUTION (LOW_SAMPLE_OR_SIGNIFICANCE)"
+    )
+    assert (
+        classify_holdout_verdict(
+            by_label["valid"],
+            _summary("5", pf="1.2", trades=30, sharpe="0.2", p_val="0.01"),
+            Decimal("-10"),
+            cfg.optimizer,
+        )
+        == "CAUTION (LOW_SAMPLE_OR_SIGNIFICANCE)"
+    )
+    assert (
+        classify_holdout_verdict(
+            by_label["valid"],
+            _summary("5", pf="1.2", trades=30, sharpe="1.0", p_val="0.45"),
+            Decimal("-10"),
+            cfg.optimizer,
+        )
+        == "CAUTION (LOW_SAMPLE_OR_SIGNIFICANCE)"
+    )
+
+
+def test_rolling_and_anchored_walk_forward_with_fallback() -> None:
+    cfg = load_config()
+    cfg = replace(
+        cfg,
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDT",), candle_interval="DAY_1", candle_interval_seconds=86400),
+        strategy=replace(
+            cfg.strategy,
+            mtf=replace(cfg.strategy.mtf, enabled=False),
+            donchian_ema=replace(
+                cfg.strategy.donchian_ema,
+                ema_period=3,
+                donchian_entry_lookback=3,
+                donchian_exit_lookback=2,
+            ),
+        ),
+        backtest=replace(
+            cfg.backtest,
+            walk_forward_train_bars=12,
+            walk_forward_test_bars=6,
+            walk_forward_step_bars=6,
+        ),
+        optimizer=replace(
+            cfg.optimizer,
+            walk_forward_mode="rolling",
+            walk_forward_min_train_trades=10,  # deliberately unreachable in 12 bars -> verifies fallback tracking
+        ),
+    )
+    rules = {
+        "BTC_USDT": MarketRules(
+            symbol="BTC_USDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+            price_scale=2,
+            quantity_scale=4,
+            min_amount=Decimal("1"),
+            min_quantity=Decimal("0.0001"),
+            state="NORMAL",
+        )
+    }
+    candles = [
+        Candle(
+            open_time_ms=i * 86_400_000,
+            close_time_ms=(i + 1) * 86_400_000 - 1,
+            open=Decimal("100") + Decimal(i),
+            high=Decimal("103") + Decimal(i),
+            low=Decimal("99") + Decimal(i),
+            close=Decimal("102") + Decimal(i),
+            volume=Decimal("100"),
+            quote_volume=Decimal("10000"),
+        )
+        for i in range(30)
+    ]
+    cands = [
+        GridCandidate(
+            strategy_name="donchian_ema",
+            label="ema=3, ent=3, ext=2",
+            coords=(0,),
+            strategy=DonchianEmaStrategy(
+                replace(cfg.strategy.donchian_ema, ema_period=3, donchian_entry_lookback=3, donchian_exit_lookback=2),
+                cfg.strategy.common,
+            ),
+            toml_snippet="",
+        )
+    ]
+
+    wf_rolling = run_rolling_walk_forward(
+        cfg=cfg,
+        strategy_name="donchian_ema",
+        candles_by_symbol={"BTC_USDT": candles},
+        market_rules=rules,
+        common_ts=[c.open_time_ms for c in candles],
+        aligned_start=4,
+        candidates=cands,
+    )
+    assert wf_rolling.mode == "rolling"
+    assert len(wf_rolling.folds) == 2
+    assert wf_rolling.fallback_count == 2
+    assert all(f.used_fallback for f in wf_rolling.folds)
+
+    cfg_anchored = replace(
+        cfg,
+        optimizer=replace(cfg.optimizer, walk_forward_mode="anchored"),
+    )
+    wf_anchored = run_rolling_walk_forward(
+        cfg=cfg_anchored,
+        strategy_name="donchian_ema",
+        candles_by_symbol={"BTC_USDT": candles},
+        market_rules=rules,
+        common_ts=[c.open_time_ms for c in candles],
+        aligned_start=4,
+        candidates=cands,
+    )
+    assert wf_anchored.mode == "anchored"
+    assert len(wf_anchored.folds) == 2
+    assert wf_anchored.folds[1].train_start_dt == wf_anchored.folds[0].train_start_dt

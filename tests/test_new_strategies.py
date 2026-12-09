@@ -7,6 +7,7 @@ from config import (
     CustomStrategyConfig,
     DualEmaAdxConfig,
     KeltnerBreakoutConfig,
+    ParabolicSarConfig,
     StrategyCommonConfig,
     SupertrendRsiConfig,
 )
@@ -15,10 +16,12 @@ from core.strategies.custom import CustomStrategy
 from core.strategies.dual_ema_adx import DualEmaAdxStrategy
 from core.strategies.indicators import (
     compute_adx_series,
+    compute_parabolic_sar_series,
     compute_rsi_series,
     compute_supertrend_series,
 )
 from core.strategies.keltner_breakout import KeltnerBreakoutStrategy
+from core.strategies.parabolic_sar import ParabolicSarStrategy
 from core.strategies.supertrend_rsi import SupertrendRsiStrategy
 
 
@@ -414,3 +417,102 @@ def test_supertrend_atr_reuse_parity_and_bounds_safety() -> None:
         )
         is None
     )
+
+
+def test_parabolic_sar_causal_clamping_entry_ratchet_and_exit() -> None:
+    candles_a = [
+        _bar(i, str(100 + i * 2), str(103 + i * 2), str(99 + i * 2), str(102 + i * 2))
+        for i in range(15)
+    ]
+    candles_b = list(candles_a)
+    for i in range(10, 15):
+        candles_b[i] = _bar(i, "200", "205", "50", "55")
+
+    sar_a, dir_a = compute_parabolic_sar_series(
+        candles_a, Decimal("0.02"), Decimal("0.02"), Decimal("0.20")
+    )
+    sar_b, dir_b = compute_parabolic_sar_series(
+        candles_b, Decimal("0.02"), Decimal("0.02"), Decimal("0.20")
+    )
+    for i in range(10):
+        assert sar_a[i] == sar_b[i]
+        assert dir_a[i] == dir_b[i]
+
+    # Bullish SAR must remain <= prior two lows while uptrend holds
+    for i in range(2, 10):
+        assert dir_a[i] == 1
+        assert sar_a[i] is not None
+        assert sar_a[i] <= min(candles_a[i - 1].low, candles_a[i - 2].low)
+
+    # Reversal bar triggers bearish flip
+    assert dir_b[10] == -1
+
+    # Strategy entry, ratchet honoring stop_ratchet_min_pct, and bearish flip exit
+    downtrend_then_flip = [
+        _bar(0, "150", "152", "148", "149"),
+        _bar(1, "149", "150", "140", "142"),
+        _bar(2, "142", "143", "130", "132"),
+        _bar(3, "132", "134", "120", "122"),
+        _bar(4, "122", "125", "118", "120"),
+        _bar(5, "120", "160", "119", "158"),  # sharp reversal above bearish SAR & EMA(3)
+        _bar(6, "158", "166", "155", "165"),
+        _bar(7, "165", "165", "110", "112"),  # crash below bullish SAR
+    ]
+    strat = ParabolicSarStrategy(
+        params=ParabolicSarConfig(
+            trend_ema_period=3,
+            af_start=Decimal("0.02"),
+            af_step=Decimal("0.02"),
+            af_max=Decimal("0.20"),
+            require_fresh_flip=True,
+            use_sar_as_trailing_stop=True,
+        ),
+        common=_common_cfg(),
+    )
+    prep = strat.prepare(downtrend_then_flip)
+    cand = strat.evaluate_entry(
+        symbol="BTC_USDT",
+        candles=downtrend_then_flip,
+        bar_index=5,
+        prepared=prep,
+        has_open_position=False,
+        cooldown_remaining_bars=0,
+    )
+    assert cand is not None
+    assert cand.strategy_name == "parabolic_sar"
+    assert strat.is_regime_bullish(candles=downtrend_then_flip, bar_index=5, prepared=prep) is True
+
+    # Small delta below min_pct_delta (0.005 * 140 = 0.70) must NOT emit RatchetSignal
+    sar_6 = prep.sar_values[6]
+    assert sar_6 is not None
+    tiny_blocked = strat.evaluate_open(
+        symbol="BTC_USDT",
+        candles=downtrend_then_flip,
+        bar_index=6,
+        prepared=prep,
+        current_stop_price=Decimal("140"),
+        tick_size=Decimal("0.01"),
+    )
+    assert tiny_blocked is None
+
+    ratchet = strat.evaluate_open(
+        symbol="BTC_USDT",
+        candles=downtrend_then_flip,
+        bar_index=6,
+        prepared=prep,
+        current_stop_price=Decimal("100"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(ratchet, RatchetSignal)
+    assert ratchet.new_stop_price > Decimal("100")
+
+    exit_sig = strat.evaluate_open(
+        symbol="BTC_USDT",
+        candles=downtrend_then_flip,
+        bar_index=7,
+        prepared=prep,
+        current_stop_price=Decimal("110"),
+        tick_size=Decimal("0.01"),
+    )
+    assert isinstance(exit_sig, ExitSignal)
+    assert exit_sig.reason == "PSAR_BEARISH_FLIP"

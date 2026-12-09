@@ -58,6 +58,7 @@ def test_registry_builds_configured_strategies() -> None:
         "supertrend_rsi",
         "dual_ema_adx",
         "custom",
+        "parabolic_sar",
     )
     for name in list_registered_strategies():
         assert build_strategy(cfg.strategy, name).name == name

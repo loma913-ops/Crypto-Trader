@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 import pytest
 
-from config import ConfigError, load_config
+from config import ConfigError, TimeframePresetConfig, load_config, with_timeframe_preset
 
 
 def test_load_default_config_succeeds() -> None:
@@ -75,13 +75,28 @@ def test_load_default_config_succeeds() -> None:
         "supertrend_rsi",
         "dual_ema_adx",
         "custom",
+        "parabolic_sar",
     )
     assert cfg.comparison.report_path == "reports/strategy_comparison.md"
     assert cfg.comparison.profit_factor_cap == Decimal("5.0")
+    assert cfg.comparison.enable_timeframe_matrix is False
+    assert len(cfg.comparison.timeframe_matrix) == 3
+    assert cfg.backtest.sharpe_annualization_days == 365
+    assert cfg.backtest.bootstrap_iterations == 1000
+    assert cfg.backtest.regimes.segment_days == 180
+    assert cfg.backtest.research_history.candles_dir == "data/candles_research"
+    assert cfg.strategy.parabolic_sar.af_start == Decimal("0.02")
     assert cfg.optimizer.calmar_score_min == Decimal("-2.0")
     assert cfg.optimizer.calmar_score_max == Decimal("5.0")
     assert cfg.optimizer.profit_factor_score_max == Decimal("4.0")
     assert cfg.optimizer.caution_max_holdout_drawdown_pct == Decimal("25.0")
+    assert cfg.optimizer.min_holdout_trades == 20
+    assert cfg.optimizer.min_holdout_sharpe == Decimal("0.50")
+    assert cfg.optimizer.max_bootstrap_p_value == Decimal("0.10")
+    assert cfg.optimizer.walk_forward_enabled is True
+    assert cfg.optimizer.walk_forward_mode == "rolling"
+    assert cfg.optimizer.walk_forward_min_train_trades == 8
+    assert cfg.optimizer.max_workers == 4
 
 
 def test_missing_config_file_raises_config_error(tmp_path: Path) -> None:
@@ -307,3 +322,69 @@ def test_leader_regime_and_portfolio_risk_config_validation(tmp_path: Path) -> N
     )
     with pytest.raises(ConfigError, match="trail_step1_r < trail_step2_r"):
         load_config(bad_steps)
+
+
+def test_new_validation_rules_and_timeframe_preset_helper(tmp_path: Path) -> None:
+    raw_toml = Path("config/agent_config.toml").read_text(encoding="utf-8")
+
+    # parabolic_sar active_strategy passes _active_strategy_warmup_bars() cleanly
+    psar_active = tmp_path / "psar_active.toml"
+    psar_active.write_text(
+        raw_toml.replace('active_strategy = "custom"', 'active_strategy = "parabolic_sar"'),
+        encoding="utf-8",
+    )
+    psar_cfg = load_config(psar_active)
+    assert psar_cfg.strategy.active_strategy == "parabolic_sar"
+
+    invalid_cases = [
+        ('af_start = "0.02"', 'af_start = "0.30"', "af_start <= af_max"),
+        ('walk_forward_mode = "rolling"', 'walk_forward_mode = "sliding"', "walk_forward_mode"),
+        ("walk_forward_min_train_trades = 8", "walk_forward_min_train_trades = 99", "walk_forward_min_train_trades"),
+        ('bear_return_threshold_pct = "-20.0"', 'bear_return_threshold_pct = "25.0"', "bear_return_threshold_pct"),
+        ('start_date_utc = "2019-01-01"', 'start_date_utc = "2019/01/01"', "start_date_utc"),
+        ('LINK_USDT = "LINKUSDT"\n', "", "symbol_map.LINK_USDT"),
+        ('max_bootstrap_p_value = "0.10"', 'max_bootstrap_p_value = "0.0"', "max_bootstrap_p_value"),
+        ("max_workers = 4", "max_workers = 0", "optimizer.max_workers"),
+        ('intervals = ["HOUR_1", "HOUR_4", "DAY_1"]', 'intervals = ["MINUTE_10"]', "research_history.intervals"),
+    ]
+    for idx, (old, new, pattern) in enumerate(invalid_cases):
+        bad_file = tmp_path / f"bad_new_{idx}.toml"
+        bad_file.write_text(raw_toml.replace(old, new, 1), encoding="utf-8")
+        with pytest.raises(ConfigError, match=pattern):
+            load_config(bad_file)
+
+    # MTF invariant on timeframe_matrix entry
+    bad_matrix = tmp_path / "bad_matrix.toml"
+    bad_matrix.write_text(
+        raw_toml.replace('label = "DAY_1"\ncandle_interval = "DAY_1"\nmtf_enabled = false', 'label = "DAY_1"\ncandle_interval = "DAY_1"\nmtf_enabled = true'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="strictly larger integer multiple"):
+        load_config(bad_matrix)
+
+    # with_timeframe_preset recomputes interval_seconds and walk_forward_*_bars atomically
+    cfg = load_config()
+    day_preset = TimeframePresetConfig(
+        label="DAY_1",
+        candle_interval="DAY_1",
+        mtf_enabled=False,
+        regime_interval="DAY_1",
+        allow_regime_bar_entry=True,
+    )
+    day_cfg = with_timeframe_preset(cfg, day_preset)
+    assert day_cfg.exchange.candle_interval == "DAY_1"
+    assert day_cfg.exchange.candle_interval_seconds == 86400
+    assert day_cfg.strategy.mtf.enabled is False
+    assert day_cfg.backtest.walk_forward_train_bars == 180
+    assert day_cfg.backtest.walk_forward_test_bars == 90
+    assert day_cfg.backtest.walk_forward_step_bars == 90
+
+    week_preset = TimeframePresetConfig(
+        label="WEEK_1",
+        candle_interval="WEEK_1",
+        mtf_enabled=False,
+        regime_interval="WEEK_1",
+        allow_regime_bar_entry=True,
+    )
+    with pytest.raises(ConfigError, match="require at least 50 bars"):
+        with_timeframe_preset(cfg, week_preset)

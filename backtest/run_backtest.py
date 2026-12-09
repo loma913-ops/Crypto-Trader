@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+import math
 from pathlib import Path
+import random
+from typing import Any, Sequence
 
 from backtest.fetch_candles import (
     count_candle_gaps,
@@ -28,7 +32,6 @@ from core.strategies.base import (
     TradingStrategy,
     rank_entry_candidates,
 )
-from core.strategies.donchian_ema import DonchianEmaStrategy
 from core.strategies.mtf import (
     build_regime_index_map,
     evaluate_mtf_entry,
@@ -122,6 +125,134 @@ class BacktestSummary:
     skipped_risk_cap: int = 0
     trades: tuple[SimulatedTrade, ...] = ()
     open_positions: tuple[OpenSimulatedPosition, ...] = ()
+    sharpe_ratio: Decimal = Decimal("0")
+    bootstrap_p_value: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class RegimeSegmentResult:
+    """Performance of a strategy and BTC/leader benchmark within one chronological regime segment."""
+
+    segment_index: int
+    start_dt: str
+    end_dt: str
+    regime: str
+    benchmark_symbol: str
+    benchmark_return_pct: Decimal
+    strategy_return_pct: Decimal
+    max_drawdown_pct: Decimal
+    sharpe_ratio: Decimal
+    trade_count: int
+    profit_factor: Decimal
+
+
+@dataclass(frozen=True)
+class RegimeAggregate:
+    """Aggregated performance across all segments of a given regime label."""
+
+    regime: str
+    segment_count: int
+    avg_strategy_return_pct: Decimal
+    avg_benchmark_return_pct: Decimal
+    worst_max_drawdown_pct: Decimal
+    avg_sharpe_ratio: Decimal
+    total_trades: int
+
+
+def compute_annualized_sharpe(
+    daily_points: Sequence[tuple[int, Decimal]],
+    annualization_days: int,
+    risk_free_rate_annual: Decimal,
+) -> Decimal:
+    """Compute annualized Sharpe Ratio from (utc_day, equity) snapshots using effective elapsed days."""
+    if len(daily_points) < 3 or annualization_days < 1:
+        return Decimal("0")
+
+    returns: list[float] = []
+    elapsed_days: list[int] = []
+    for idx in range(1, len(daily_points)):
+        prev_day, prev_eq = daily_points[idx - 1]
+        curr_day, curr_eq = daily_points[idx]
+        day_diff = curr_day - prev_day
+        if day_diff <= 0 or prev_eq <= Decimal("0"):
+            continue
+        ret = float((curr_eq - prev_eq) / prev_eq)
+        returns.append(ret)
+        elapsed_days.append(day_diff)
+
+    n = len(returns)
+    if n < 2:
+        return Decimal("0")
+
+    avg_elapsed = sum(elapsed_days) / n
+    if avg_elapsed <= 0.0:
+        return Decimal("0")
+
+    periods_per_year = float(annualization_days) / avg_elapsed
+    rf_per_period = float(risk_free_rate_annual) / periods_per_year
+    mean_ret = sum(returns) / n
+    variance = sum((r - mean_ret) ** 2 for r in returns) / (n - 1)
+    if variance <= 0.0:
+        return Decimal("0")
+    std_dev = math.sqrt(variance)
+    if std_dev <= 0.0:
+        return Decimal("0")
+
+    sharpe = ((mean_ret - rf_per_period) / std_dev) * math.sqrt(periods_per_year)
+    return Decimal(f"{sharpe:.4f}")
+
+
+def compute_trade_bootstrap_p_value(
+    trades: Sequence[SimulatedTrade],
+    iterations: int,
+    seed: int,
+) -> Decimal | None:
+    """Estimate one-sided bootstrap p-value P(mean trade return_pct <= 0) deterministically."""
+    if len(trades) < 2 or iterations < 1:
+        return None
+    rets = [float(t.return_pct) for t in trades]
+    n = len(rets)
+    rng = random.Random(seed)
+    non_positive = 0
+    for _ in range(iterations):
+        sample = rng.choices(rets, k=n)
+        if sum(sample) <= 0.0:
+            non_positive += 1
+    return Decimal(f"{non_positive / iterations:.4f}")
+
+
+def apply_cli_overrides(
+    cfg: AgentConfig,
+    *,
+    candles_dir: str | None = None,
+    watchlist_csv: str | None = None,
+) -> AgentConfig:
+    """Apply optional CLI --candles-dir and --watchlist overrides with strict leader-gate validation."""
+    out_cfg = cfg
+    if candles_dir is not None and candles_dir.strip():
+        out_cfg = replace(
+            out_cfg,
+            backtest=replace(out_cfg.backtest, candles_dir=candles_dir.strip()),
+        )
+    if watchlist_csv is not None and watchlist_csv.strip():
+        symbols = tuple(s.strip().upper() for s in watchlist_csv.split(",") if s.strip())
+        if not symbols:
+            raise ValueError("--watchlist override produced an empty symbol list.")
+        if len(set(symbols)) != len(symbols):
+            raise ValueError(f"--watchlist override contains duplicate symbols: {symbols}")
+        if (
+            out_cfg.strategy.common.leader_regime_enabled
+            and out_cfg.strategy.common.leader_regime_symbol not in symbols
+        ):
+            raise ValueError(
+                f"leader_regime_enabled is true and requires {out_cfg.strategy.common.leader_regime_symbol!r} "
+                f"in --watchlist {list(symbols)}."
+            )
+        out_cfg = replace(
+            out_cfg,
+            exchange=replace(out_cfg.exchange, watchlist=symbols),
+        )
+    return out_cfg
 
 
 def align_candles(
@@ -282,18 +413,32 @@ def compute_mtf_aligned_start(
     )
 
 
-def run_simulation(
+@dataclass(frozen=True)
+class SimulationContext:
+    """Reusable aligned candle index, gap count, and MTF mapping across simulation runs."""
+
+    common_ts: list[int]
+    index_by_sym: dict[str, dict[int, int]]
+    candle_gaps: int
+    regime_idx_map_by_sym: dict[str, list[int | None]]
+
+
+@dataclass(frozen=True)
+class PreparedStrategyCache:
+    """Reusable causal indicator series and warmup start index for one strategy."""
+
+    prepared_by_sym: dict[str, Any]
+    regime_prepared_by_sym: dict[str, Any]
+    warmup_start: int
+
+
+def build_simulation_context(
     *,
     config: AgentConfig,
-    strategy: TradingStrategy,
     candles_by_symbol: dict[str, list[Candle]],
-    market_rules: dict[str, MarketRules],
-    initial_capital_usdt: Decimal,
-    start_bar_offset: int = 0,
-    end_bar_offset: int | None = None,
     regime_candles_by_symbol: dict[str, list[Candle]] | None = None,
-) -> BacktestSummary:
-    """Run strictly causal next-bar-open portfolio simulation for any TradingStrategy."""
+) -> SimulationContext:
+    """Compute common timestamps, gap count, and MTF index mapping once for repeated simulations."""
     watchlist = config.exchange.watchlist
     common_ts, index_by_sym = align_candles(candles_by_symbol)
     if not common_ts:
@@ -323,12 +468,6 @@ def run_simulation(
         )
         candle_gaps = max(candle_gaps, regime_gaps)
 
-    prepared_by_sym = {sym: strategy.prepare(candles_by_symbol[sym]) for sym in watchlist}
-    regime_prepared_by_sym = (
-        {sym: strategy.prepare(regime_candles_by_symbol[sym]) for sym in watchlist}
-        if mtf_enabled and regime_candles_by_symbol is not None
-        else {}
-    )
     regime_idx_map_by_sym = (
         {
             sym: build_regime_index_map(candles_by_symbol[sym], regime_candles_by_symbol[sym])
@@ -337,18 +476,86 @@ def run_simulation(
         if mtf_enabled and regime_candles_by_symbol is not None
         else {}
     )
+    return SimulationContext(
+        common_ts=common_ts,
+        index_by_sym=index_by_sym,
+        candle_gaps=candle_gaps,
+        regime_idx_map_by_sym=regime_idx_map_by_sym,
+    )
 
-    stop_idx = len(common_ts) if end_bar_offset is None else min(len(common_ts), end_bar_offset)
+
+def prepare_strategy_cache(
+    *,
+    config: AgentConfig,
+    strategy: TradingStrategy,
+    candles_by_symbol: dict[str, list[Candle]],
+    regime_candles_by_symbol: dict[str, list[Candle]] | None,
+    sim_context: SimulationContext,
+) -> PreparedStrategyCache:
+    """Precompute causal strategy indicator series and warmup start index once across folds."""
+    watchlist = config.exchange.watchlist
+    mtf_enabled = config.strategy.mtf.enabled
+    prepared_by_sym = {sym: strategy.prepare(candles_by_symbol[sym]) for sym in watchlist}
+    regime_prepared_by_sym = (
+        {sym: strategy.prepare(regime_candles_by_symbol[sym]) for sym in watchlist}
+        if mtf_enabled and regime_candles_by_symbol is not None
+        else {}
+    )
     if mtf_enabled:
         warmup_start = compute_mtf_aligned_start(
-            common_ts=common_ts,
-            index_by_sym=index_by_sym,
-            regime_idx_map_by_sym=regime_idx_map_by_sym,
+            common_ts=sim_context.common_ts,
+            index_by_sym=sim_context.index_by_sym,
+            regime_idx_map_by_sym=sim_context.regime_idx_map_by_sym,
             watchlist=watchlist,
             warmup_bars=strategy.warmup_bars,
         )
     else:
         warmup_start = strategy.warmup_bars
+    return PreparedStrategyCache(
+        prepared_by_sym=prepared_by_sym,
+        regime_prepared_by_sym=regime_prepared_by_sym,
+        warmup_start=warmup_start,
+    )
+
+
+def run_simulation(
+    *,
+    config: AgentConfig,
+    strategy: TradingStrategy,
+    candles_by_symbol: dict[str, list[Candle]],
+    market_rules: dict[str, MarketRules],
+    initial_capital_usdt: Decimal,
+    start_bar_offset: int = 0,
+    end_bar_offset: int | None = None,
+    regime_candles_by_symbol: dict[str, list[Candle]] | None = None,
+    sim_context: SimulationContext | None = None,
+    prepared_cache: PreparedStrategyCache | None = None,
+) -> BacktestSummary:
+    """Run strictly causal next-bar-open portfolio simulation for any TradingStrategy."""
+    watchlist = config.exchange.watchlist
+    mtf_enabled = config.strategy.mtf.enabled
+    ctx = sim_context or build_simulation_context(
+        config=config,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+    )
+    prep_cache = prepared_cache or prepare_strategy_cache(
+        config=config,
+        strategy=strategy,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=ctx,
+    )
+
+    common_ts = ctx.common_ts
+    index_by_sym = ctx.index_by_sym
+    candle_gaps = ctx.candle_gaps
+    regime_idx_map_by_sym = ctx.regime_idx_map_by_sym
+    prepared_by_sym = prep_cache.prepared_by_sym
+    regime_prepared_by_sym = prep_cache.regime_prepared_by_sym
+    warmup_start = prep_cache.warmup_start
+
+    stop_idx = len(common_ts) if end_bar_offset is None else min(len(common_ts), end_bar_offset)
     effective_start = max(start_bar_offset, warmup_start)
     if effective_start >= stop_idx:
         raise ValueError(
@@ -381,6 +588,9 @@ def run_simulation(
     # Diagnostic tracking for live circuit breaker breach counts (simulation remains unhalted)
     daily_baseline = initial_capital_usdt
     last_utc_day: int | None = None
+    last_day_equity = initial_capital_usdt
+    first_utc_day = common_ts[effective_start] // 86_400_000
+    daily_points: list[tuple[int, Decimal]] = [(first_utc_day - 1, initial_capital_usdt)]
     daily_halt_breaches = 0
     drawdown_halt_breaches = 0
     in_daily_breach = False
@@ -551,9 +761,12 @@ def run_simulation(
 
         utc_day = ts // 86_400_000
         if last_utc_day is None or utc_day != last_utc_day:
+            if last_utc_day is not None:
+                daily_points.append((last_utc_day, last_day_equity))
             daily_baseline = equity
             last_utc_day = utc_day
             in_daily_breach = False
+        last_day_equity = equity
 
         if equity > hwm:
             hwm = equity
@@ -731,6 +944,19 @@ def run_simulation(
     top3_pnl = sum(sorted_pnls[:3], Decimal("0"))
     excl_top3 = closed_pnl - top3_pnl
 
+    if last_utc_day is not None:
+        daily_points.append((last_utc_day, final_equity))
+    sharpe_ratio = compute_annualized_sharpe(
+        daily_points,
+        config.backtest.sharpe_annualization_days,
+        config.backtest.sharpe_risk_free_rate_annual,
+    )
+    bootstrap_p_value = compute_trade_bootstrap_p_value(
+        trades,
+        config.backtest.bootstrap_iterations,
+        config.backtest.bootstrap_seed,
+    )
+
     return BacktestSummary(
         strategy_name=strategy.name,
         initial_capital_usdt=initial_capital_usdt,
@@ -757,6 +983,8 @@ def run_simulation(
         bars_evaluated=bars_evaluated,
         trades=tuple(trades),
         open_positions=tuple(open_positions_list),
+        sharpe_ratio=sharpe_ratio,
+        bootstrap_p_value=bootstrap_p_value,
     )
 
 
@@ -917,6 +1145,111 @@ def format_trades_report(
     return "\n".join(lines) + "\n"
 
 
+def evaluate_regime_breakdown(
+    *,
+    cfg: AgentConfig,
+    strategy: TradingStrategy,
+    candles_by_symbol: dict[str, list[Candle]],
+    market_rules: dict[str, MarketRules],
+    common_ts: Sequence[int],
+    aligned_start_bar: int,
+    regime_candles_by_symbol: dict[str, list[Candle]] | None = None,
+    sim_context: SimulationContext | None = None,
+    prepared_cache: PreparedStrategyCache | None = None,
+) -> tuple[list[RegimeSegmentResult], list[RegimeAggregate]]:
+    """Slice evaluation window into chronological segments classified by BTC/leader B&H return."""
+    total_bars = len(common_ts)
+    if total_bars - aligned_start_bar < 2:
+        return [], []
+
+    segment_bars = (cfg.backtest.regimes.segment_days * 86_400) // cfg.exchange.candle_interval_seconds
+    if segment_bars < 2:
+        raise ValueError(
+            f"backtest.regimes.segment_days ({cfg.backtest.regimes.segment_days}) yields {segment_bars} bars at "
+            f"{cfg.exchange.candle_interval}; require at least 2 bars per regime segment"
+        )
+    bench_sym = (
+        cfg.strategy.common.leader_regime_symbol
+        if cfg.strategy.common.leader_regime_symbol in cfg.exchange.watchlist
+        else cfg.exchange.watchlist[0]
+    )
+
+    segments: list[RegimeSegmentResult] = []
+    cursor = aligned_start_bar
+    seg_idx = 1
+    while cursor < total_bars:
+        seg_end = min(total_bars, cursor + segment_bars)
+        if (total_bars - seg_end) < (segment_bars // 3):
+            seg_end = total_bars
+        if (seg_end - cursor) < 2:
+            break
+
+        bh = compute_buy_and_hold_benchmark(
+            candles_by_symbol=candles_by_symbol,
+            watchlist=cfg.exchange.watchlist,
+            start_bar_offset=cursor,
+            end_bar_offset=seg_end,
+        )
+        res = run_simulation(
+            config=cfg,
+            strategy=strategy,
+            candles_by_symbol=candles_by_symbol,
+            market_rules=market_rules,
+            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
+            start_bar_offset=cursor,
+            end_bar_offset=seg_end,
+            regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_context,
+            prepared_cache=prepared_cache,
+        )
+        bench_ret = bh.per_symbol_return_pct[bench_sym]
+        if bench_ret >= cfg.backtest.regimes.bull_return_threshold_pct:
+            regime = "BULL"
+        elif bench_ret <= cfg.backtest.regimes.bear_return_threshold_pct:
+            regime = "BEAR"
+        else:
+            regime = "SIDEWAYS"
+
+        start_str = datetime.fromtimestamp(common_ts[cursor] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        end_str = datetime.fromtimestamp(common_ts[seg_end - 1] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        segments.append(
+            RegimeSegmentResult(
+                segment_index=seg_idx,
+                start_dt=start_str,
+                end_dt=end_str,
+                regime=regime,
+                benchmark_symbol=bench_sym,
+                benchmark_return_pct=bench_ret,
+                strategy_return_pct=res.total_return_pct,
+                max_drawdown_pct=res.max_drawdown_pct,
+                sharpe_ratio=res.sharpe_ratio,
+                trade_count=res.trade_count,
+                profit_factor=res.profit_factor,
+            )
+        )
+        cursor = seg_end
+        seg_idx += 1
+
+    aggregates: list[RegimeAggregate] = []
+    for label in ("BULL", "SIDEWAYS", "BEAR"):
+        group = [s for s in segments if s.regime == label]
+        if not group:
+            continue
+        cnt = Decimal(len(group))
+        aggregates.append(
+            RegimeAggregate(
+                regime=label,
+                segment_count=len(group),
+                avg_strategy_return_pct=sum((s.strategy_return_pct for s in group), Decimal("0")) / cnt,
+                avg_benchmark_return_pct=sum((s.benchmark_return_pct for s in group), Decimal("0")) / cnt,
+                worst_max_drawdown_pct=max(s.max_drawdown_pct for s in group),
+                avg_sharpe_ratio=sum((s.sharpe_ratio for s in group), Decimal("0")) / cnt,
+                total_trades=sum(s.trade_count for s in group),
+            )
+        )
+    return segments, aggregates
+
+
 def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
     """Execute Stage 1 validation report for the active strategy configured in agent_config.toml."""
     cfg = config or load_config()
@@ -927,15 +1260,20 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         for sym in cfg.exchange.watchlist
     }
     regime_candles_by_symbol = load_regime_candles_if_enabled(cfg)
-    common_ts, index_by_sym = align_candles(candles_by_symbol)
-    aligned_start = resolve_aligned_start_bar(
-        cfg=cfg,
-        common_ts=common_ts,
-        index_by_sym=index_by_sym,
+    sim_ctx = build_simulation_context(
+        config=cfg,
         candles_by_symbol=candles_by_symbol,
         regime_candles_by_symbol=regime_candles_by_symbol,
-        warmup_bars=active_strategy.warmup_bars,
     )
+    active_prep_cache = prepare_strategy_cache(
+        config=cfg,
+        strategy=active_strategy,
+        candles_by_symbol=candles_by_symbol,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+    )
+    common_ts = sim_ctx.common_ts
+    aligned_start = active_prep_cache.warmup_start
 
     start_dt = datetime.fromtimestamp(common_ts[aligned_start] / 1000, tz=timezone.utc).strftime(
         "%Y-%m-%d %H:%M UTC"
@@ -950,6 +1288,8 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         market_rules=market_rules,
         initial_capital_usdt=cfg.backtest.initial_capital_usdt,
         regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+        prepared_cache=active_prep_cache,
     )
     bh = compute_buy_and_hold_benchmark(
         candles_by_symbol=candles_by_symbol,
@@ -999,10 +1339,13 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
     print(
         f"[{active_strategy.name}] NextBarOpen Capital: ${baseline.initial_capital_usdt:.2f} -> "
         f"${baseline.final_equity_usdt:.2f} ({baseline.total_return_pct:+.2f}%, B&H {bh.basket_return_pct:+.2f}%), "
-        f"MaxDD: {baseline.max_drawdown_pct:.2f}%, Trades: {baseline.trade_count}, PF: {baseline.profit_factor:.2f}, "
+        f"MaxDD: {baseline.max_drawdown_pct:.2f}%, Sharpe: {baseline.sharpe_ratio:.2f}, "
+        f"Trades: {baseline.trade_count}, PF: {baseline.profit_factor:.2f}, "
+        f"p={f'{baseline.bootstrap_p_value:.4f}' if baseline.bootstrap_p_value is not None else 'N/A'}, "
         f"ExclTop3: ${baseline.pnl_excl_top3_usdt:+.2f}, Gaps: {baseline.candle_gaps_detected}"
     )
 
+    p_val_str = f"{baseline.bootstrap_p_value:.4f}" if baseline.bootstrap_p_value is not None else "N/A (<2 trades)"
     lines.extend([
         "",
         f"## 2. Baseline Backtest (${cfg.backtest.initial_capital_usdt:.2f} {cfg.exchange.quote_currency} Seed)",
@@ -1015,6 +1358,8 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         f"| CAGR | {baseline.cagr_pct:+.2f}% |",
         f"| Max Drawdown | {baseline.max_drawdown_pct:.2f}% (vs. Equal-Weight B&H {bh.basket_max_drawdown_pct:.2f}%) |",
         f"| Calmar Ratio | {baseline.calmar_ratio:.2f} |",
+        f"| Annualized Sharpe Ratio | {baseline.sharpe_ratio:.2f} |",
+        f"| Bootstrap p-Value ({cfg.backtest.bootstrap_iterations} resamples) | {p_val_str} |",
         f"| Total Closed Trades | {baseline.trade_count} (Open at end: {baseline.open_positions_at_end}) |",
         f"| Win Rate | {baseline.win_rate_pct:.1f}% |",
         f"| Profit Factor | {baseline.profit_factor:.2f} |",
@@ -1027,127 +1372,94 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
         f"| Full Buy/Sell Trade Log | `{cfg.backtest.trades_report_path}` |",
     ])
 
-    if active_strategy.name == "donchian_ema":
-        grid_results: list[tuple[str, BacktestSummary]] = []
-        for ent in cfg.backtest.sensitivity_entry_lookbacks:
-            for ext in cfg.backtest.sensitivity_exit_lookbacks:
-                if ext >= ent:
-                    continue
-                for mult in cfg.backtest.sensitivity_atr_multipliers:
-                    for cd in cfg.backtest.sensitivity_cooldown_bars:
-                        d_cfg = replace(
-                            cfg.strategy.donchian_ema,
-                            donchian_entry_lookback=ent,
-                            donchian_exit_lookback=ext,
-                        )
-                        c_cfg = replace(
-                            cfg.strategy.common,
-                            atr_stop_multiplier=mult,
-                            reentry_cooldown_bars=cd,
-                        )
-                        res = run_simulation(
-                            config=cfg,
-                            strategy=DonchianEmaStrategy(d_cfg, c_cfg),
-                            candles_by_symbol=candles_by_symbol,
-                            market_rules=market_rules,
-                            initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-                            regime_candles_by_symbol=regime_candles_by_symbol,
-                        )
-                        grid_results.append((f"ent={ent}, ext={ext}, atr={mult}, cd={cd}", res))
+    from backtest.walk_forward import run_rolling_walk_forward  # noqa: PLC0415
 
-        positive_runs = sum(1 for _, r in grid_results if r.total_return_pct > 0)
-        top_n = sorted(grid_results, key=lambda x: x[1].total_return_pct, reverse=True)[
-            : cfg.backtest.sensitivity_top_n
-        ]
+    wf_summary = run_rolling_walk_forward(
+        cfg=cfg,
+        strategy_name=active_strategy.name,
+        candles_by_symbol=candles_by_symbol,
+        market_rules=market_rules,
+        common_ts=common_ts,
+        aligned_start=aligned_start,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+        baseline_prepared=active_prep_cache,
+    )
+    lines.extend([
+        "",
+        f"## 3. True Blind Walk-Forward Validation ({wf_summary.mode.capitalize()}, "
+        f"{cfg.backtest.walk_forward_train_days}d Train -> {cfg.backtest.walk_forward_test_days}d Unseen Test, "
+        f"Step {cfg.backtest.walk_forward_step_days}d)",
+        "",
+    ])
+    if wf_summary.folds:
+        lines.extend([
+            "| Fold | Unseen Test Period (UTC) | Train-Selected Plateau | Train Return | Blind OOS Return | Blind OOS MaxDD | Blind OOS Sharpe | Trades | PF |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ])
+        for fold_item in wf_summary.folds:
+            oos = fold_item.oos_summary
+            lines.append(
+                f"| Fold {fold_item.fold_index} | {fold_item.test_start_dt} to {fold_item.test_end_dt} | "
+                f"`{fold_item.selected_label}` | {fold_item.train_return_pct:+.2f}% | "
+                f"{oos.total_return_pct:+.2f}% | {oos.max_drawdown_pct:.2f}% | "
+                f"{oos.sharpe_ratio:.2f} | {oos.trade_count} | {oos.profit_factor:.2f} |"
+            )
         lines.extend([
             "",
-            f"## 3. Parameter Sensitivity Grid (In-Sample Diagnostics: Top {cfg.backtest.sensitivity_top_n} of {len(grid_results)}, {positive_runs} Profitable)",
-            "",
-            "| Parameters | Return | Max Drawdown | Trades | Win Rate | Profit Factor |",
-            "| --- | --- | --- | --- | --- | --- |",
+            f"**Blind Walk-Forward Compounded OOS Return:** `{wf_summary.compounded_oos_return_pct:+.2f}%` "
+            f"| **Positive Folds:** `{wf_summary.positive_folds}/{len(wf_summary.folds)}` ({wf_summary.positive_fold_ratio * 100:.0f}%) "
+            f"| **Avg OOS Sharpe:** `{wf_summary.avg_oos_sharpe:.2f}` "
+            f"| **Baseline Fallbacks:** `{wf_summary.fallback_count}`.",
         ])
-        for label, r in top_n:
-            lines.append(
-                f"| `{label}` | {r.total_return_pct:+.2f}% | {r.max_drawdown_pct:.2f}% | "
-                f"{r.trade_count} | {r.win_rate_pct:.1f}% | {r.profit_factor:.2f} |"
-            )
+    else:
+        lines.append("_Insufficient aligned history for one full train+test walk-forward fold._")
 
-        # True blind walk-forward optimization (optimize strictly on prior train window -> test blindly on unseen window)
+    segments, aggregates = evaluate_regime_breakdown(
+        cfg=cfg,
+        strategy=active_strategy,
+        candles_by_symbol=candles_by_symbol,
+        market_rules=market_rules,
+        common_ts=common_ts,
+        aligned_start_bar=aligned_start,
+        regime_candles_by_symbol=regime_candles_by_symbol,
+        sim_context=sim_ctx,
+        prepared_cache=active_prep_cache,
+    )
+    lines.extend([
+        "",
+        f"## 4. Market-Regime Performance Breakdown ({cfg.backtest.regimes.segment_days}-Day Segments; "
+        f"Bull >= {cfg.backtest.regimes.bull_return_threshold_pct:+.0f}%, "
+        f"Bear <= {cfg.backtest.regimes.bear_return_threshold_pct:+.0f}%)",
+        "",
+    ])
+    if segments:
+        lines.extend([
+            "| Segment | Period (UTC) | Regime | Benchmark B&H | Strategy Return | MaxDD | Sharpe | Trades | PF |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ])
+        for seg in segments:
+            lines.append(
+                f"| Seg {seg.segment_index} | {seg.start_dt} to {seg.end_dt} | **{seg.regime}** | "
+                f"`{seg.benchmark_symbol}` {seg.benchmark_return_pct:+.2f}% | "
+                f"{seg.strategy_return_pct:+.2f}% | {seg.max_drawdown_pct:.2f}% | "
+                f"{seg.sharpe_ratio:.2f} | {seg.trade_count} | {seg.profit_factor:.2f} |"
+            )
         lines.extend([
             "",
-            f"## 4. True Blind Walk-Forward Optimization ({cfg.backtest.walk_forward_train_days}d Train -> "
-            f"{cfg.backtest.walk_forward_test_days}d Unseen Test, Step {cfg.backtest.walk_forward_step_days}d)",
-            "",
-            "| Fold | Unseen Test Period (UTC) | Train-Selected Params | Train Return | Blind OOS Return | Blind OOS MaxDD | Trades | PF |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Regime Aggregate | Segments | Avg Strategy Return | Avg Benchmark B&H | Worst MaxDD | Avg Sharpe | Total Trades |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
         ])
-        cursor = aligned_start + cfg.backtest.walk_forward_train_bars
-        fold = 1
-        blind_compounded = Decimal("1")
-        while cursor + cfg.backtest.walk_forward_test_bars <= len(common_ts):
-            fold_end = cursor + cfg.backtest.walk_forward_test_bars
-            best_train_ret: Decimal | None = None
-            best_strat: TradingStrategy = active_strategy
-            best_label = ""
-            for ent in cfg.backtest.sensitivity_entry_lookbacks:
-                for ext in cfg.backtest.sensitivity_exit_lookbacks:
-                    if ext >= ent:
-                        continue
-                    for mult in cfg.backtest.sensitivity_atr_multipliers:
-                        for cd in cfg.backtest.sensitivity_cooldown_bars:
-                            d_cfg = replace(
-                                cfg.strategy.donchian_ema,
-                                donchian_entry_lookback=ent,
-                                donchian_exit_lookback=ext,
-                            )
-                            c_cfg = replace(
-                                cfg.strategy.common,
-                                atr_stop_multiplier=mult,
-                                reentry_cooldown_bars=cd,
-                            )
-                            cand_st = DonchianEmaStrategy(d_cfg, c_cfg)
-                            tr = run_simulation(
-                                config=cfg,
-                                strategy=cand_st,
-                                candles_by_symbol=candles_by_symbol,
-                                market_rules=market_rules,
-                                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-                                start_bar_offset=cursor - cfg.backtest.walk_forward_train_bars,
-                                end_bar_offset=cursor,
-                                regime_candles_by_symbol=regime_candles_by_symbol,
-                            )
-                            if best_train_ret is None or tr.total_return_pct > best_train_ret:
-                                best_train_ret = tr.total_return_pct
-                                best_strat = cand_st
-                                best_label = f"ent={ent}, ext={ext}, atr={mult}, cd={cd}"
-
-            oos = run_simulation(
-                config=cfg,
-                strategy=best_strat,
-                candles_by_symbol=candles_by_symbol,
-                market_rules=market_rules,
-                initial_capital_usdt=cfg.backtest.initial_capital_usdt,
-                start_bar_offset=cursor,
-                end_bar_offset=fold_end,
-                regime_candles_by_symbol=regime_candles_by_symbol,
-            )
-            blind_compounded *= Decimal("1") + (oos.total_return_pct / Decimal("100"))
-            f_start = datetime.fromtimestamp(common_ts[cursor] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-            f_end = datetime.fromtimestamp(common_ts[fold_end - 1] / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-            train_ret_str = f"{best_train_ret:+.2f}%" if best_train_ret is not None else "N/A"
+        for agg in aggregates:
             lines.append(
-                f"| Fold {fold} | {f_start} to {f_end} | `{best_label}` | {train_ret_str} | "
-                f"{oos.total_return_pct:+.2f}% | {oos.max_drawdown_pct:.2f}% | {oos.trade_count} | {oos.profit_factor:.2f} |"
+                f"| **{agg.regime}** | {agg.segment_count} | {agg.avg_strategy_return_pct:+.2f}% | "
+                f"{agg.avg_benchmark_return_pct:+.2f}% | {agg.worst_max_drawdown_pct:.2f}% | "
+                f"{agg.avg_sharpe_ratio:.2f} | {agg.total_trades} |"
             )
-            cursor += cfg.backtest.walk_forward_step_bars
-            fold += 1
-        lines.append("")
-        lines.append(
-            f"**Blind Walk-Forward Compounded OOS Return:** `{(blind_compounded - Decimal('1')) * Decimal('100'):+.2f}%` "
-            "(exposes parameter-selection overfitting risk vs. full-sample grid tuning)."
-        )
+    else:
+        lines.append("_Insufficient bars for regime segmentation._")
 
-    feasibility_section_num = 5 if active_strategy.name == "donchian_ema" else 3
+    feasibility_section_num = 5
     lines.extend([
         "",
         f"## {feasibility_section_num}. `minAmount` & Canary Capital Feasibility ({cfg.exchange.quote_currency})",
@@ -1164,6 +1476,8 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
             market_rules=market_rules,
             initial_capital_usdt=cap,
             regime_candles_by_symbol=regime_candles_by_symbol,
+            sim_context=sim_ctx,
+            prepared_cache=active_prep_cache,
         )
         total_skipped = sum(res.skipped_min_notional.values())
         if (
@@ -1210,5 +1524,18 @@ def run_full_stage1_report(config: AgentConfig | None = None) -> Path:
     return report_file
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run Stage 1 backtest validation report.")
+    parser.add_argument("--candles-dir", default=None, help="Override cached candles directory.")
+    parser.add_argument("--watchlist", default=None, help="Comma-separated symbol watchlist override.")
+    args = parser.parse_args()
+    cfg = apply_cli_overrides(
+        load_config(),
+        candles_dir=args.candles_dir,
+        watchlist_csv=args.watchlist,
+    )
+    run_full_stage1_report(cfg)
+
+
 if __name__ == "__main__":
-    run_full_stage1_report()
+    main()

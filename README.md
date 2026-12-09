@@ -14,7 +14,7 @@ A hands-off, autonomous crypto-to-crypto spot trading agent designed for Firebas
 
 ## 1. Key Features
 
-- **Pluggable Strategy Registry & MTF Mode:** Six config-selected pure-Python `Decimal` strategies (`custom`, `supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, and strictly causal `ichimoku`) with optional composable Multi-Timeframe (MTF) execution (`HOUR_4` regime/exits/ATR stops + `HOUR_1` entry timing).
+- **Pluggable Strategy Registry & MTF Mode:** Seven config-selected pure-Python `Decimal` strategies (`custom`, `supertrend_rsi`, `donchian_ema`, `keltner_breakout`, `dual_ema_adx`, `ichimoku`, and low-DOF `parabolic_sar` control) with optional composable Multi-Timeframe (MTF) execution (`HOUR_4` regime/exits/ATR stops + `HOUR_1` entry timing).
 - **Portable Exchange Layer:** Isolated `ExchangeAdapter` interface with a full Poloniex Spot V3 REST adapter (public + HMAC-SHA256 private), a conservative Firestore-backed `PaperAdapter` for `SHADOW` mode, and shared `TokenBucketRateLimiter` + `Retry-After` handling.
 - **Fail-Closed LLM Veto Gate:** On-demand `gemini-3.8-flash` (`google-genai`) qualitative filter fed by `defusedxml`-sanitized keyless RSS feeds and Poloniex venue health flags, failing closed on outages or invalid JSON.
 - **Transactional Firestore State & Lockdown:** Native UTC `Timestamp` persistence, optimistic `revision` concurrency, append-only position event ledgers, and deny-all client `firestore.rules`.
@@ -84,10 +84,12 @@ Crypto-Trader/
 │       ├── store.py                    # Transactional Firestore store (native UTC Timestamps, revisions)
 │       └── telegram.py                 # Rate-limited Telegram client & authenticated webhook router
 ├── backtest/
-│   ├── fetch_candles.py                # Paginated OHLCV & /markets downloader (uses configured candle_interval)
-│   ├── run_backtest.py                 # Active-strategy Stage 1 report
-│   ├── compare_strategies.py           # Side-by-side 6-strategy comparison report
-│   └── optimize_strategies.py          # Anti-overfitting 70/30 Train/Holdout plateau explorer
+│   ├── fetch_candles.py                # Paginated OHLCV & /markets downloader (supports --matrix intervals)
+│   ├── fetch_research_history.py       # Optional research-only 2019+ multi-cycle historical OHLCV importer
+│   ├── run_backtest.py                 # Active-strategy Stage 1 report (Sharpe, bootstrap, blind WF, regimes)
+│   ├── compare_strategies.py           # Side-by-side 7-strategy comparison & optional cross-timeframe matrix
+│   ├── walk_forward.py                 # Shared L1-plateau grid builder & rolling/anchored walk-forward engine
+│   └── optimize_strategies.py          # Anti-overfitting 70/30 Train/Holdout plateau & walk-forward explorer
 ├── scripts/
 │   ├── prepare_deploy.py               # Validates config, bundles agent_config.toml, exports requirements.txt
 │   ├── bootstrap_firestore.py          # Explicit idempotent SHADOW mode Firestore seeder
@@ -118,31 +120,38 @@ uv sync
 uv run pytest
 ```
 
-1. Download 2+ years of Poloniex candles (configured by `exchange.candle_interval`, default `HOUR_1`, plus `strategy.mtf.regime_interval` `HOUR_4` when `[strategy.mtf].enabled = true`) and live `/markets` rules into `data/candles/` (gitignored):
+1. Download 2+ years of Poloniex candles (configured by `exchange.candle_interval`, default `HOUR_1`, plus `strategy.mtf.regime_interval` `HOUR_4` when `[strategy.mtf].enabled = true`; pass `--matrix` to include `comparison.timeframe_matrix` intervals) and live `/markets` rules into `data/candles/` (gitignored):
 
 ```powershell
 uv run python -m backtest.fetch_candles
 ```
 
-1. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md` and `reports/strategy_backtest_trades.md`):
+1. Run the active strategy validation report (writes `reports/strategy_backtest_summary.md` and `reports/strategy_backtest_trades.md`, including annualized Sharpe, trade bootstrap p-value, strategy-agnostic blind walk-forward folds, and market-regime breakdown):
 
 ```powershell
 uv run python -m backtest.run_backtest
 ```
 
-1. Compare all registered strategies side-by-side (writes `reports/strategy_comparison.md`):
+1. Compare all registered strategies side-by-side (writes `reports/strategy_comparison.md`; add `--matrix` to evaluate `DAY_1`, `HOUR_4`, and `MTF_4H_1H` robustness):
 
 ```powershell
 uv run python -m backtest.compare_strategies
 ```
 
-1. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`):
+1. Run the read-only anti-overfitting strategy optimizer (writes `reports/optimization_report.md`, enforcing Holdout sample-size/Sharpe/bootstrap significance gates and rolling/anchored walk-forward summaries):
 
 ```powershell
 uv run python -m backtest.optimize_strategies
 ```
 
-To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"custom"`, `"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, or `"ichimoku"`).
+1. *(Optional Research-Only Multi-Cycle Validation)* Download `2019+` historical candles into `data/candles_research/` (isolated from Poloniex `data/candles/`) and run overrides with `--candles-dir` and `--watchlist`:
+
+```powershell
+uv run python -m backtest.fetch_research_history
+uv run python -m backtest.compare_strategies --candles-dir data/candles_research --watchlist BTC_USDT,ETH_USDT,LINK_USDT --matrix
+```
+
+To switch the active trading strategy, update `strategy.active_strategy` in `config/agent_config.toml` (`"custom"`, `"supertrend_rsi"`, `"donchian_ema"`, `"keltner_breakout"`, `"dual_ema_adx"`, `"ichimoku"`, or `"parabolic_sar"`).
 
 To switch the trading timeframe across backtesting, comparison, optimization, and live/shadow execution, update `exchange.candle_interval` (default `"HOUR_1"`), `[strategy.mtf]` (`enabled = true`, `regime_interval = "HOUR_4"`, `allow_regime_bar_entry = true`), and `firebase.schedule_cron` (default `"1 * * * *"`) in `config/agent_config.toml`. `candle_interval_seconds`, candle cache filenames, CAGR scaling, cooldown durations, and day-based walk-forward bar counts (`backtest.walk_forward_*_days`) adjust automatically.
 
@@ -258,6 +267,6 @@ uv run python scripts/verify_poloniex_readonly.py --days 14
 
 ## 7. Roadmap
 
-- **Stage 1 (Complete):** Pluggable 5-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Poloniex public adapter, strategy comparison framework, unit tests, and historical validation.
+- **Stage 1 (Complete):** Pluggable 7-strategy `Decimal` engine, risk rails, config-driven rate limiting, fail-fast config, Poloniex public adapter, strategy comparison framework, anti-overfitting Sharpe/bootstrap/walk-forward validation, unit tests, and historical validation.
 - **Stage 2 (Implemented; Pending Live Soak):** Firebase Cloud Functions (2nd gen, `europe-west4`), backend-only Firestore store and `firestore.rules`, `gemini-3.8-flash` veto gate, `defusedxml` RSS/venue health aggregator, conservative `PaperAdapter`, authenticated Telegram webhook, and deploy/bootstrap CLI scripts.
 - **Stage 3 (Final):** Micro-live Canary (`max_capital_override_usdt` >= `$50` USDT) graduating to full Live mode.

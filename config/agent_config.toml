@@ -95,15 +95,36 @@ trail_step1_atr_multiplier = "3.0"
 trail_step2_r = "4.0"
 trail_step2_atr_multiplier = "2.0"
 
+[strategy.parabolic_sar]
+trend_ema_period = 200
+af_start = "0.02"
+af_step = "0.02"
+af_max = "0.20"
+require_fresh_flip = true
+use_sar_as_trailing_stop = true
+
+# Conservative (SHADOW)
 [risk]
-risk_per_trade_pct = "0.010"
-max_asset_notional_pct = "0.25"
-min_quote_reserve_pct = "0.15"
+# risk_per_trade_pct = "0.010"
+# max_asset_notional_pct = "0.25"
+# min_quote_reserve_pct = "0.15"
+# min_notional_buffer_multiplier = "1.05"
+# max_open_positions = 3
+# max_total_open_risk_pct = "0.025"
+# daily_loss_halt_pct = "0.05"
+# max_drawdown_halt_pct = "0.20"
+# max_consecutive_errors = 3
+
+# Moderate-Aggressive (CANARY)
+# [risk]
+risk_per_trade_pct = "0.020"
+max_asset_notional_pct = "0.35"
+min_quote_reserve_pct = "0.10"
 min_notional_buffer_multiplier = "1.05"
 max_open_positions = 3
-max_total_open_risk_pct = "0.025"
-daily_loss_halt_pct = "0.05"
-max_drawdown_halt_pct = "0.20"
+max_total_open_risk_pct = "0.045"
+daily_loss_halt_pct = "0.08"
+max_drawdown_halt_pct = "0.25"
 max_consecutive_errors = 3
 
 [execution]
@@ -217,13 +238,42 @@ sensitivity_entry_lookbacks = [15, 20, 30]
 sensitivity_exit_lookbacks = [8, 10, 15]
 sensitivity_atr_multipliers = ["2.0", "2.5", "3.0"]
 sensitivity_cooldown_bars = [0, 3, 6]
-canary_test_capitals_usdt = ["50", "100", "150", "200", "300", "400", "450"]
+canary_test_capitals_usdt = ["50", "100", "150", "200", "300", "400", "500", "1000", "2500", "5000"]
 no_loss_profit_factor_cap = "999.99"
 sensitivity_top_n = 5
 min_viable_canary_trades = 5
+sharpe_annualization_days = 365
+sharpe_risk_free_rate_annual = "0.0"
+bootstrap_iterations = 1000
+bootstrap_seed = 42
+
+[backtest.regimes]
+bull_return_threshold_pct = "20.0"
+bear_return_threshold_pct = "-20.0"
+segment_days = 180
+
+[backtest.research_history]
+enabled = true
+base_url = "https://data-api.binance.vision"
+candles_dir = "data/candles_research"
+start_date_utc = "2019-01-01"
+intervals = ["HOUR_1", "HOUR_4", "DAY_1"]
+candles_per_page = 1000
+request_timeout_seconds = 15
+max_retries = 3
+retry_backoff_seconds = 1.0
+max_retry_delay_seconds = 30.0
+rate_limit_requests_per_second = 5.0
+rate_limit_burst = 5
+
+[backtest.research_history.symbol_map]
+BTC_USDT = "BTCUSDT"
+ETH_USDT = "ETHUSDT"
+SOL_USDT = "SOLUSDT"
+LINK_USDT = "LINKUSDT"
 
 [comparison]
-strategies = ["donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "custom"]
+strategies = ["donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "custom", "parabolic_sar"]
 report_path = "reports/strategy_comparison.md"
 stress_slippage_levels = ["0.001", "0.002", "0.003", "0.005"]
 weight_total_return = "0.25"
@@ -232,6 +282,28 @@ weight_profit_factor = "0.20"
 weight_oos_avg_return = "0.20"
 weight_oos_positive_ratio = "0.10"
 profit_factor_cap = "5.0"
+enable_timeframe_matrix = false
+
+[[comparison.timeframe_matrix]]
+label = "DAY_1"
+candle_interval = "DAY_1"
+mtf_enabled = false
+regime_interval = "DAY_1"
+allow_regime_bar_entry = true
+
+[[comparison.timeframe_matrix]]
+label = "HOUR_4"
+candle_interval = "HOUR_4"
+mtf_enabled = false
+regime_interval = "HOUR_4"
+allow_regime_bar_entry = true
+
+[[comparison.timeframe_matrix]]
+label = "MTF_4H_1H"
+candle_interval = "HOUR_1"
+mtf_enabled = true
+regime_interval = "HOUR_4"
+allow_regime_bar_entry = true
 
 [[comparison.ichimoku_presets]]
 label = "crypto_strict_kijun"
@@ -294,7 +366,7 @@ require_chikou_above_price = false
 exit_mode = "kumo_break"
 
 [optimizer]
-strategies = ["donchian_ema", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "ichimoku", "custom"]
+strategies = ["donchian_ema", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "ichimoku", "custom", "parabolic_sar"]
 report_path = "reports/optimization_report.md"
 train_ratio = "0.70"
 min_train_trades = 25
@@ -305,6 +377,15 @@ calmar_score_min = "-2.0"
 calmar_score_max = "5.0"
 profit_factor_score_max = "4.0"
 caution_max_holdout_drawdown_pct = "25.0"
+min_holdout_trades = 20
+min_holdout_sharpe = "0.50"
+max_bootstrap_p_value = "0.10"
+walk_forward_enabled = true
+walk_forward_mode = "rolling"
+walk_forward_min_train_trades = 8
+walk_forward_min_folds = 3
+walk_forward_min_positive_fold_ratio = "0.50"
+max_workers = 4
 
 [optimizer.donchian_ema]
 ema_periods = [150, 200, 250]
@@ -361,3 +442,9 @@ trend_ema_periods = [150, 200]
 st_multipliers = ["3.0", "3.5", "4.0"]
 adx_mins = ["15", "18", "21"]
 trail_atr_multipliers = ["4.0", "4.5", "5.0"]
+
+[optimizer.parabolic_sar]
+trend_ema_periods = [150, 200]
+af_starts = ["0.01", "0.02"]
+af_steps = ["0.01", "0.02"]
+af_maxs = ["0.15", "0.20"]

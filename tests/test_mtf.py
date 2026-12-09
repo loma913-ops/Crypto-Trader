@@ -217,7 +217,7 @@ def test_all_five_strategies_implement_is_regime_bullish_and_stop_atr() -> None:
     ]
     downtrend = _make_series(count=250, step_hours=4, start_dt=start, closes=downtrend_closes, spread=Decimal("1.5"))
 
-    for strat_name in ("donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "custom"):
+    for strat_name in ("donchian_ema", "ichimoku", "keltner_breakout", "supertrend_rsi", "dual_ema_adx", "custom", "parabolic_sar"):
         strat = build_strategy(cfg.strategy, strat_name)
         up_prep = strat.prepare(uptrend)
         down_prep = strat.prepare(downtrend)

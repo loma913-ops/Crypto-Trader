@@ -331,3 +331,75 @@ def test_news_check_feeds_and_llm_health_check() -> None:
     nonjson_health = nonjson_gate.health_check()
     assert nonjson_health.ok is False
     assert "raw='<html>bad gateway</html>'" in nonjson_health.error
+
+
+def test_fetch_for_assets_and_check_pairs_on_fire() -> None:
+    rss_a = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item><title>BTC ETF inflows rise</title><pubDate>Mon, 07 Dec 2026 11:00:00 GMT</pubDate></item>
+      <item><title>Ethereum bridge exploit reported</title><pubDate>Mon, 07 Dec 2026 10:30:00 GMT</pubDate></item>
+    </channel></rss>"""
+    calls = [0]
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        calls[0] += 1
+        return httpx.Response(200, text=rss_a)
+
+    from dataclasses import replace
+
+    news_cfg = replace(
+        _news_cfg(),
+        asset_keywords={"BTC": ("BTC", "Bitcoin"), "ETH": ("ETH", "Ethereum")},
+    )
+    fetcher = NewsFetcher(
+        news_cfg,
+        http_client=httpx.Client(transport=httpx.MockTransport(_handler)),
+        now_fn=lambda: datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc),
+    )
+    by_asset = fetcher.fetch_for_assets(["BTC", "ETH"])
+    assert calls[0] == 2  # Feeds fetched once for both assets
+    assert len(by_asset["BTC"].headlines) == 1
+    assert len(by_asset["ETH"].headlines) == 1
+
+    rules = {
+        "BTC_USDC": MarketRules("BTC_USDC", "BTC", "USDC", 2, 6, Decimal("1"), Decimal("0.00001"), "NORMAL"),
+        "ETH_USDC": MarketRules("ETH_USDC", "ETH", "USDC", 2, 6, Decimal("1"), Decimal("0.0001"), "NORMAL"),
+    }
+    health = {
+        "BTC": CurrencyHealth("BTC", True, True, True, "NORMAL"),
+        "ETH": CurrencyHealth("ETH", True, True, True, "NORMAL"),
+        "USDC": CurrencyHealth("USDC", True, True, True, "NORMAL"),
+    }
+    fake_client = _FakeGenAiClient(
+        lambda *a: _FakeGenAiResponse(
+            '{"assessments":['
+            '{"symbol":"ETH_USDC","decision":"VETO","risk_flags":["EXPLOIT_HACK"],"rationale":"Bridge exploit."},'
+            '{"symbol":"BTC_USDC","decision":"APPROVE","risk_flags":[],"rationale":"Normal market."}'
+            ']}'
+        )
+    )
+    gate = LlmVetoGate(_llm_cfg(), api_key="k", genai_client=fake_client)
+    res = gate.check_pairs_on_fire(
+        symbols=("BTC_USDC", "ETH_USDC"),
+        quote_currency="USDC",
+        market_rules=rules,
+        currency_health=health,
+        news_by_asset=by_asset,
+    )
+    assert "Is anything on fire?" in fake_client.models.last_contents
+    assert [a.symbol for a in res.assessments] == ["BTC_USDC", "ETH_USDC"]
+    assert res.assessments[0].decision == "APPROVE"
+    assert res.assessments[1].decision == "VETO"
+    assert res.assessments[1].risk_flags == ("EXPLOIT_HACK",)
+
+    # All feeds failed -> fails closed without calling LLM
+    down_news = NewsFetchResult(headlines=(), successful_feeds=(), failed_feeds={"A": "down"}, all_feeds_failed=True)
+    res_down = gate.check_pairs_on_fire(
+        symbols=("BTC_USDC", "ETH_USDC"),
+        quote_currency="USDC",
+        market_rules=rules,
+        currency_health=health,
+        news_by_asset={"BTC": down_news, "ETH": down_news},
+    )
+    assert res_down.fail_closed_reason == "NEWS_FEED_UNAVAILABLE"
+    assert all(a.decision == "VETO" for a in res_down.assessments)

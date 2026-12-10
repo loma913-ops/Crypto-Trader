@@ -212,11 +212,15 @@ class NewsFetcher:
             all_feeds_failed=all_failed,
         )
 
-    def fetch_for_asset(self, base_asset: str) -> NewsFetchResult:
-        """Fetch recent headlines across all feeds filtered for base_asset and global keywords."""
-        now = self._now_fn()
-        cutoff = now - timedelta(hours=self._config.lookback_hours)
-
+    def _filter_parsed_feeds_for_asset(
+        self,
+        *,
+        base_asset: str,
+        cutoff: datetime,
+        successful: list[str],
+        failed: dict[str, str],
+        parsed_by_feed: list[tuple[str, list[tuple[str, str, datetime]]]],
+    ) -> NewsFetchResult:
         norm_asset = base_asset.upper()
         asset_kws = self._config.asset_keywords.get(norm_asset)
         if asset_kws is None:
@@ -224,9 +228,7 @@ class NewsFetcher:
         all_keywords = list(dict.fromkeys([*asset_kws, *self._config.global_keywords]))
         patterns = _compile_keyword_patterns(all_keywords)
 
-        successful, failed, parsed_by_feed = self._fetch_and_parse_all_feeds()
         matched_items: list[NewsHeadline] = []
-
         for feed_name, parsed in parsed_by_feed:
             for title, summary, published_at in parsed:
                 if published_at < cutoff:
@@ -263,3 +265,28 @@ class NewsFetcher:
             failed_feeds=failed,
             all_feeds_failed=all_failed,
         )
+
+    def fetch_for_assets(self, base_assets: Sequence[str]) -> dict[str, NewsFetchResult]:
+        """Fetch all feeds once and filter recent headlines per base asset."""
+        now = self._now_fn()
+        cutoff = now - timedelta(hours=self._config.lookback_hours)
+        norm_assets = list(dict.fromkeys(asset.upper() for asset in base_assets))
+        for norm_asset in norm_assets:
+            if norm_asset not in self._config.asset_keywords:
+                raise ConfigError(f"Missing news.asset_keywords configuration for asset {norm_asset!r}")
+
+        successful, failed, parsed_by_feed = self._fetch_and_parse_all_feeds()
+        return {
+            norm_asset: self._filter_parsed_feeds_for_asset(
+                base_asset=norm_asset,
+                cutoff=cutoff,
+                successful=successful,
+                failed=failed,
+                parsed_by_feed=parsed_by_feed,
+            )
+            for norm_asset in norm_assets
+        }
+
+    def fetch_for_asset(self, base_asset: str) -> NewsFetchResult:
+        """Fetch recent headlines across all feeds filtered for base_asset and global keywords."""
+        return self.fetch_for_assets([base_asset])[base_asset.upper()]

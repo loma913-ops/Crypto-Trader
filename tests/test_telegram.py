@@ -11,7 +11,7 @@ import httpx
 from adapters.base import Balance, Candle, CurrencyHealth, MarketRules, OrderBookTop, OrderFill
 from config import load_config
 from llm.news_fetcher import NewsFetchResult
-from llm.veto_gate import LlmHealthCheckResult
+from llm.veto_gate import FireCheckResult, LlmHealthCheckResult, PairFireAssessment
 from ops.secrets import OpsSecrets
 from ops.store import CycleRecordDoc, FirestoreStore, LlmDecisionDoc, PositionEventDoc
 from ops.telegram import TelegramClient, TelegramWebhookHandler
@@ -365,3 +365,82 @@ def test_telegram_resume_confirm_rechecks_nonce_and_halt_under_lock() -> None:
     handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body(f"/resume confirm {m2.group(1)}"))
     assert "expired" in sent[-1][1].lower()
     assert store.load_runtime_config().halted is True
+
+
+class _FakeNewsMultiProbe:
+    def __init__(self, by_asset: dict[str, NewsFetchResult]) -> None:
+        self._by_asset = by_asset
+        self.called_assets: list[str] = []
+
+    def fetch_for_assets(self, base_assets: Sequence[str]) -> dict[str, NewsFetchResult]:
+        self.called_assets = list(base_assets)
+        return {a.upper(): self._by_asset[a.upper()] for a in base_assets}
+
+
+class _FakeLlmFireProbe:
+    def __init__(self, result: FireCheckResult) -> None:
+        self._result = result
+        self.called_symbols: list[str] = []
+
+    def check_pairs_on_fire(
+        self,
+        *,
+        symbols: Sequence[str],
+        quote_currency: str,
+        market_rules: Any,
+        currency_health: Any,
+        news_by_asset: Any,
+    ) -> FireCheckResult:
+        self.called_symbols = list(symbols)
+        return self._result
+
+
+def test_telegram_llm_command_preserves_history_and_runs_fire_check() -> None:
+    clock = [datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)]
+    ok_news = NewsFetchResult(
+        headlines=(),
+        successful_feeds=("CoinDesk",),
+        failed_feeds={},
+        all_feeds_failed=False,
+    )
+    news_probe = _FakeNewsMultiProbe({a: ok_news for a in ("BTC", "ETH", "SOL", "LINK")})
+    fire_probe = _FakeLlmFireProbe(
+        FireCheckResult(
+            assessments=(
+                PairFireAssessment("BTC_USDC", "APPROVE", (), "No BTC or venue issues."),
+                PairFireAssessment("ETH_USDC", "APPROVE", (), "Routine market noise."),
+                PairFireAssessment("SOL_USDC", "VETO", ("EXPLOIT_HACK",), "Reported Solana bridge exploit."),
+                PairFireAssessment("LINK_USDC", "APPROVE", (), "All clear."),
+            ),
+            model_id="gemini-3.8-flash",
+            latency_ms=145,
+        )
+    )
+    cfg, _, store, _, handler, sent = _setup_handler(
+        clock,
+        news_fetcher_factory=lambda: news_probe,
+        veto_gate_factory=lambda: fire_probe,
+    )
+    hdrs = {"x-telegram-bot-api-secret-token": "wh_secret_123"}
+
+    # 1. No recorded decisions yet: preserves exact empty message + appends live fire check for all pairs.
+    assert handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/llm"))[0] == 200
+    reply_empty = sent[-1][1]
+    assert reply_empty.startswith("No LLM veto decisions recorded yet.")
+    assert 'Live "Is anything on fire?" (gemini-3.8-flash, 145ms):' in reply_empty
+    for sym in cfg.exchange.watchlist:
+        assert f"- {sym}:" in reply_empty
+    assert "- SOL_USDC: VETO (EXPLOIT_HACK): Reported Solana bridge exploit." in reply_empty
+    assert fire_probe.called_symbols == list(cfg.exchange.watchlist)
+    assert news_probe.called_assets == ["BTC", "ETH", "SOL", "LINK"]
+
+    # 2. With recorded decisions: preserves existing veto rate & recent decisions + appends live fire check.
+    store.save_llm_decision(
+        LlmDecisionDoc("d1", "custom", "BTC_USDC", "gemini-3.8-flash", "h", "ok=4,failed=0", "{}", [], "APPROVE", [], "All clear.", 100, 20, 120)
+    )
+    assert handler.handle_request(method="POST", headers=hdrs, raw_body=_msg_body("/llm"))[0] == 200
+    reply_hist = sent[-1][1]
+    assert "LLM Veto Rate (last 1): 0/1 (0.0%)" in reply_hist
+    assert "- [recent] BTC_USDC APPROVE (NONE): All clear." in reply_hist or "BTC_USDC APPROVE (NONE): All clear." in reply_hist
+    assert 'Live "Is anything on fire?" (gemini-3.8-flash, 145ms):' in reply_hist
+    assert "- BTC_USDC: APPROVE (NONE): No BTC or venue issues." in reply_hist

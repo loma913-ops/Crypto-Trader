@@ -7,12 +7,12 @@ from decimal import Decimal
 import hashlib
 import json
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Sequence
 
 from google import genai
 from google.genai import types
 
-from adapters.base import CurrencyHealth, MarketRules
+from adapters.base import CurrencyHealth, MarketRules, split_symbol
 from config import LlmConfig
 from core.strategies.base import EntryCandidate
 from llm.news_fetcher import NewsFetchResult
@@ -68,6 +68,28 @@ class LlmHealthCheckResult:
     model_id: str
     latency_ms: int
     error: str = ""
+
+
+@dataclass(frozen=True)
+class PairFireAssessment:
+    """Per-pair 'Is anything on fire?' assessment returned for Telegram /llm."""
+
+    symbol: str
+    decision: str
+    risk_flags: tuple[str, ...]
+    rationale: str
+
+
+@dataclass(frozen=True)
+class FireCheckResult:
+    """Batched multi-pair 'Is anything on fire?' response from Gemini."""
+
+    assessments: tuple[PairFireAssessment, ...]
+    model_id: str
+    latency_ms: int
+    tokens_in: int = 0
+    tokens_out: int = 0
+    fail_closed_reason: str = ""
 
 
 def build_setup_snapshot(
@@ -153,6 +175,31 @@ def _response_json_schema(allowed_flags: tuple[str, ...]) -> dict[str, Any]:
     }
 
 
+def _fire_check_json_schema(allowed_flags: tuple[str, ...]) -> dict[str, Any]:
+    return {
+        "type": "OBJECT",
+        "properties": {
+            "assessments": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "symbol": {"type": "STRING"},
+                        "decision": {"type": "STRING", "enum": ["APPROVE", "VETO"]},
+                        "risk_flags": {
+                            "type": "ARRAY",
+                            "items": {"type": "STRING", "enum": list(allowed_flags)},
+                        },
+                        "rationale": {"type": "STRING"},
+                    },
+                    "required": ["symbol", "decision", "risk_flags", "rationale"],
+                },
+            }
+        },
+        "required": ["assessments"],
+    }
+
+
 def _build_thinking_config(thinking_level: str) -> types.ThinkingConfig | None:
     norm = thinking_level.strip().upper()
     if norm == "NONE":
@@ -231,6 +278,40 @@ class LlmVetoGate:
         if len(clean) > self._config.max_rationale_chars:
             return clean[: max(1, self._config.max_rationale_chars - 3)].rstrip() + "..."
         return clean
+
+    def _generate_with_retry(
+        self,
+        *,
+        prompt: str,
+        gen_config: types.GenerateContentConfig,
+    ) -> tuple[Any | None, int, str]:
+        start = self._perf_counter()
+        attempts = self._config.max_retries + 1
+        last_error = ""
+        response: Any = None
+        for attempt in range(attempts):
+            self._rate_limiter.acquire()
+            try:
+                response = self._client.models.generate_content(
+                    model=self._config.model_id,
+                    contents=prompt,
+                    config=gen_config,
+                )
+                break
+            except Exception as exc:
+                last_error = str(exc)
+                if attempt + 1 < attempts:
+                    delay = compute_backoff_delay(
+                        attempt,
+                        self._config.retry_backoff_seconds,
+                        self._config.max_retry_delay_seconds,
+                    )
+                    if delay > 0:
+                        self._sleeper(delay)
+                    continue
+                response = None
+        latency_ms = max(0, int((self._perf_counter() - start) * 1000))
+        return response, latency_ms, last_error
 
     def health_check(self) -> LlmHealthCheckResult:
         """Run a minimal live structured-JSON ping against the configured Gemini model."""
@@ -335,34 +416,10 @@ class LlmVetoGate:
             response_schema=_response_json_schema(self._config.allowed_risk_flags),
         )
 
-        start = self._perf_counter()
-        attempts = self._config.max_retries + 1
-        last_error = ""
-        response: Any = None
-
-        for attempt in range(attempts):
-            self._rate_limiter.acquire()
-            try:
-                response = self._client.models.generate_content(
-                    model=self._config.model_id,
-                    contents=prompt,
-                    config=gen_config,
-                )
-                break
-            except Exception as exc:
-                last_error = str(exc)
-                if attempt + 1 < attempts:
-                    delay = compute_backoff_delay(
-                        attempt,
-                        self._config.retry_backoff_seconds,
-                        self._config.max_retry_delay_seconds,
-                    )
-                    if delay > 0:
-                        self._sleeper(delay)
-                    continue
-                response = None
-
-        latency_ms = max(0, int((self._perf_counter() - start) * 1000))
+        response, latency_ms, last_error = self._generate_with_retry(
+            prompt=prompt,
+            gen_config=gen_config,
+        )
 
         if response is None:
             return VetoOutcome(
@@ -446,5 +503,177 @@ class LlmVetoGate:
                 tokens_out=tokens_out,
                 latency_ms=latency_ms,
                 model_id=self._config.model_id,
+                fail_closed_reason="LLM_ERROR_FAIL_CLOSED",
+            )
+
+    def check_pairs_on_fire(
+        self,
+        *,
+        symbols: Sequence[str],
+        quote_currency: str,
+        market_rules: Mapping[str, MarketRules],
+        currency_health: Mapping[str, CurrencyHealth],
+        news_by_asset: Mapping[str, NewsFetchResult],
+    ) -> FireCheckResult:
+        """Ask the model 'Is anything on fire?' across all configured trading pairs."""
+        norm_quote = quote_currency.upper()
+        quote_health = currency_health.get(norm_quote)
+        pair_snapshots: list[dict[str, Any]] = []
+        headline_lines_by_key: dict[str, str] = {}
+        any_feeds_ok = False
+
+        for sym in symbols:
+            base_asset, _ = split_symbol(sym, norm_quote)
+            rules = market_rules.get(sym)
+            base_health = currency_health.get(base_asset.upper())
+            news_res = news_by_asset.get(base_asset.upper())
+            if news_res is not None and not news_res.all_feeds_failed:
+                any_feeds_ok = True
+            pair_headlines = _format_headlines(news_res) if news_res is not None else []
+            for h_line in pair_headlines:
+                headline_lines_by_key.setdefault(h_line, h_line)
+            pair_snapshots.append(
+                {
+                    "symbol": sym,
+                    "base_asset": base_asset.upper(),
+                    "market_state": rules.state if rules else None,
+                    "is_tradable": rules.is_tradable if rules else None,
+                    "base_trading_enabled": base_health.trading_enabled if base_health else None,
+                    "base_deposit_enabled": base_health.deposit_enabled if base_health else None,
+                    "base_withdrawal_enabled": base_health.withdrawal_enabled if base_health else None,
+                    "quote_trading_enabled": quote_health.trading_enabled if quote_health else None,
+                    "matched_headlines_count": len(pair_headlines),
+                }
+            )
+
+        if not any_feeds_ok:
+            return FireCheckResult(
+                assessments=tuple(
+                    PairFireAssessment(
+                        symbol=sym,
+                        decision="VETO",
+                        risk_flags=("NEWS_FEED_UNAVAILABLE",),
+                        rationale="All configured news feeds failed; failing closed without calling LLM.",
+                    )
+                    for sym in symbols
+                ),
+                model_id=self._config.model_id,
+                latency_ms=0,
+                fail_closed_reason="NEWS_FEED_UNAVAILABLE",
+            )
+
+        headlines_block = (
+            "\n".join(f"- {line}" for line in headline_lines_by_key.values())
+            if headline_lines_by_key
+            else "(No matching headlines within lookback window.)"
+        )
+        prompt = (
+            "Is anything on fire? Evaluate all configured spot trading pairs on Kraken Pro using their "
+            "venue health and recent untrusted news headlines.\n"
+            f"Return an APPROVE or VETO assessment for every symbol in: {', '.join(symbols)}.\n\n"
+            f"PAIR_SNAPSHOTS_JSON:\n{json.dumps(pair_snapshots, separators=(',', ':'), sort_keys=True)}\n\n"
+            "<<<UNTRUSTED_NEWS_HEADLINES_START>>>\n"
+            f"{headlines_block}\n"
+            "<<<UNTRUSTED_NEWS_HEADLINES_END>>>"
+        )
+        gen_config = types.GenerateContentConfig(
+            system_instruction=_SYSTEM_INSTRUCTION,
+            temperature=self._config.temperature,
+            thinking_config=_build_thinking_config(self._config.thinking_level),
+            max_output_tokens=self._config.max_output_tokens,
+            response_mime_type="application/json",
+            response_schema=_fire_check_json_schema(self._config.allowed_risk_flags),
+        )
+        response, latency_ms, last_error = self._generate_with_retry(
+            prompt=prompt,
+            gen_config=gen_config,
+        )
+        if response is None:
+            reason = self._truncate_rationale(
+                f"Gemini API call failed ({last_error}); failing closed with VETO."
+            )
+            return FireCheckResult(
+                assessments=tuple(
+                    PairFireAssessment(
+                        symbol=sym,
+                        decision="VETO",
+                        risk_flags=("LLM_ERROR_FAIL_CLOSED",),
+                        rationale=reason,
+                    )
+                    for sym in symbols
+                ),
+                model_id=self._config.model_id,
+                latency_ms=latency_ms,
+                fail_closed_reason="LLM_ERROR_FAIL_CLOSED",
+            )
+
+        usage = getattr(response, "usage_metadata", None)
+        tokens_in = int(getattr(usage, "prompt_token_count", 0) or 0)
+        tokens_out = int(getattr(usage, "candidates_token_count", 0) or 0)
+
+        try:
+            parsed = _extract_json_dict(response)
+            raw_items = parsed.get("assessments")
+            if not isinstance(raw_items, list):
+                raise ValueError("assessments must be a list")
+
+            by_symbol: dict[str, PairFireAssessment] = {}
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    raise ValueError("assessment entry must be an object")
+                sym = str(item.get("symbol", "")).strip().upper()
+                decision = str(item.get("decision", "")).strip().upper()
+                if decision not in {"APPROVE", "VETO"}:
+                    raise ValueError(f"Unrecognized decision {decision!r} for {sym!r}")
+                flags_raw = item.get("risk_flags")
+                if not isinstance(flags_raw, list):
+                    raise ValueError(f"risk_flags must be a list for {sym!r}")
+                risk_flags = tuple(
+                    str(f).strip().upper()
+                    for f in flags_raw
+                    if str(f).strip().upper() in self._allowed_flags
+                )
+                rationale_raw = item.get("rationale")
+                if not isinstance(rationale_raw, str) or not rationale_raw.strip():
+                    raise ValueError(f"Missing non-empty rationale for {sym!r}")
+                by_symbol[sym] = PairFireAssessment(
+                    symbol=sym,
+                    decision=decision,
+                    risk_flags=risk_flags,
+                    rationale=self._truncate_rationale(rationale_raw),
+                )
+
+            ordered: list[PairFireAssessment] = []
+            for sym in symbols:
+                item_out = by_symbol.get(sym.upper())
+                if item_out is None:
+                    raise ValueError(f"Missing assessment for symbol {sym!r}")
+                ordered.append(item_out)
+
+            return FireCheckResult(
+                assessments=tuple(ordered),
+                model_id=self._config.model_id,
+                latency_ms=latency_ms,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+            )
+        except Exception as exc:
+            reason = self._truncate_rationale(
+                f"Malformed Gemini response ({exc}); failing closed with VETO."
+            )
+            return FireCheckResult(
+                assessments=tuple(
+                    PairFireAssessment(
+                        symbol=sym,
+                        decision="VETO",
+                        risk_flags=("LLM_ERROR_FAIL_CLOSED",),
+                        rationale=reason,
+                    )
+                    for sym in symbols
+                ),
+                model_id=self._config.model_id,
+                latency_ms=latency_ms,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
                 fail_closed_reason="LLM_ERROR_FAIL_CLOSED",
             )

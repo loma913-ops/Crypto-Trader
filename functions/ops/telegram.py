@@ -14,7 +14,7 @@ import uuid
 
 import httpx
 
-from adapters.base import Candle, ExchangeAPIError, ExchangeAdapter, MarketRules
+from adapters.base import Candle, CurrencyHealth, ExchangeAPIError, ExchangeAdapter, MarketRules, split_symbol
 from config import AgentConfig, ConfigError, TelegramConfig
 from core.executor import execute_flatten
 from core.reconciler import reconcile_state
@@ -605,22 +605,68 @@ class TelegramWebhookHandler:
         finally:
             self._store.release_lock(holder_id, lock.revision)
 
+    def _run_live_fire_check(self) -> list[str]:
+        watchlist = self._config.exchange.watchlist
+        quote = self._config.exchange.quote_currency.upper()
+        base_assets = [split_symbol(sym, quote)[0].upper() for sym in watchlist]
+
+        market_rules: dict[str, MarketRules] = {}
+        currency_health: dict[str, CurrencyHealth] = {}
+        try:
+            adapter = self._adapter_factory("SHADOW")
+            market_rules = adapter.get_market_rules(watchlist)
+            all_assets = list(dict.fromkeys([quote, *base_assets]))
+            currency_health = adapter.get_currency_health(all_assets)
+        except Exception:
+            pass
+
+        try:
+            if self._news_fetcher_factory is not None:
+                nf = self._news_fetcher_factory()
+                news_by_asset = nf.fetch_for_assets(base_assets)
+            else:
+                with NewsFetcher(self._config.news) as nf:
+                    news_by_asset = nf.fetch_for_assets(base_assets)
+
+            gate = (
+                self._veto_gate_factory()
+                if self._veto_gate_factory is not None
+                else LlmVetoGate(self._config.llm, api_key=self._secrets.gemini_api_key)
+            )
+            fire_res = gate.check_pairs_on_fire(
+                symbols=watchlist,
+                quote_currency=quote,
+                market_rules=market_rules,
+                currency_health=currency_health,
+                news_by_asset=news_by_asset,
+            )
+            out = [f'Live "Is anything on fire?" ({fire_res.model_id}, {fire_res.latency_ms}ms):']
+            for item in fire_res.assessments:
+                flags = ", ".join(item.risk_flags) if item.risk_flags else "NONE"
+                out.append(f"- {item.symbol}: {item.decision} ({flags}): {item.rationale}")
+            return out
+        except Exception as exc:
+            return [f'Live "Is anything on fire?" check failed: {str(exc)[:_MAX_ERROR_SNIPPET_CHARS]}']
+
     def _cmd_llm(self) -> str:
         stats = self._store.get_llm_decision_stats(
             recent_limit=self._config.telegram.llm_history_limit,
             sample_limit=self._config.telegram.llm_stats_sample_limit,
         )
         if stats.total_sampled == 0:
-            return "No LLM veto decisions recorded yet."
-        veto_pct = (stats.veto_count / stats.total_sampled) * 100.0
-        lines = [
-            f"LLM Veto Rate (last {stats.total_sampled}): {stats.veto_count}/{stats.total_sampled} ({veto_pct:.1f}%)",
-            f"Recent {len(stats.recent)} decisions:",
-        ]
-        for dec in stats.recent:
-            flags = ", ".join(dec.risk_flags) if dec.risk_flags else "NONE"
-            ts_str = dec.created_at.strftime("%m-%d %H:%M") if dec.created_at else "recent"
-            lines.append(f"- [{ts_str}] {dec.symbol} {dec.decision} ({flags}): {dec.rationale}")
+            lines = ["No LLM veto decisions recorded yet."]
+        else:
+            veto_pct = (stats.veto_count / stats.total_sampled) * 100.0
+            lines = [
+                f"LLM Veto Rate (last {stats.total_sampled}): {stats.veto_count}/{stats.total_sampled} ({veto_pct:.1f}%)",
+                f"Recent {len(stats.recent)} decisions:",
+            ]
+            for dec in stats.recent:
+                flags = ", ".join(dec.risk_flags) if dec.risk_flags else "NONE"
+                ts_str = dec.created_at.strftime("%m-%d %H:%M") if dec.created_at else "recent"
+                lines.append(f"- [{ts_str}] {dec.symbol} {dec.decision} ({flags}): {dec.rationale}")
+        lines.append("")
+        lines.extend(self._run_live_fire_check())
         return "\n".join(lines)
 
     def _check_scheduler_health(

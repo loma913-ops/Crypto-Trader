@@ -5,25 +5,25 @@ indicator("Crypto-Trader [strategy.custom] MTF Visualizer", overlay=true, max_la
 // 1. Inputs (Mirrors config/agent_config.toml [strategy.custom] & [strategy.common])
 // -----------------------------------------------------------------------------
 grpCore     = "Custom Strategy Parameters"
-trendEmaLen = input.int(200, "Trend EMA Period", minval=2, group=grpCore)
+trendEmaLen = input.int(250, "Trend EMA Period", minval=2, group=grpCore)
 stAtrLen    = input.int(14, "Supertrend ATR Period", minval=2, group=grpCore)
-stMult      = input.float(4.0, "Supertrend Multiplier", minval=0.5, step=0.1, group=grpCore)
+stMult      = input.float(4.5, "Supertrend Multiplier", minval=0.5, step=0.1, group=grpCore)
 rsiLen      = input.int(14, "RSI Period", minval=2, group=grpCore)
 rsiMin      = input.float(45.0, "RSI Min", minval=0.0, maxval=100.0, group=grpCore)
 rsiMax      = input.float(80.0, "RSI Max", minval=0.0, maxval=100.0, group=grpCore)
 adxLen      = input.int(14, "ADX / DI Period", minval=2, group=grpCore)
-adxMin      = input.float(21.0, "4H ADX Min", minval=0.0, maxval=100.0, group=grpCore)
+adxMin      = input.float(24.0, "4H ADX Min", minval=0.0, maxval=100.0, group=grpCore)
 reqDiBull   = input.bool(true, "Require 4H +DI > -DI", group=grpCore)
 reqFresh    = input.bool(true, "Require Fresh Supertrend Flip", group=grpCore)
 
 grpRisk     = "Stops & Trailing Ratchet"
 commonAtr   = input.int(14, "Stop ATR Period", minval=2, group=grpRisk)
 initAtrMult = input.float(3.0, "Initial Stop ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
-trailMult   = input.float(4.5, "Trailing Ratchet ATR Multiplier (< Step1)", minval=0.5, step=0.1, group=grpRisk)
-step1R      = input.float(2.5, "Trail Step 1 Threshold (R)", minval=0.5, step=0.1, group=grpRisk)
-step1Mult   = input.float(3.0, "Trail Step 1 ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
-step2R      = input.float(4.0, "Trail Step 2 Threshold (R)", minval=0.5, step=0.1, group=grpRisk)
-step2Mult   = input.float(2.0, "Trail Step 2 ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
+trailMult   = input.float(5.5, "Trailing Ratchet ATR Multiplier (< Step1)", minval=0.5, step=0.1, group=grpRisk)
+step1R      = input.float(3.5, "Trail Step 1 Threshold (R)", minval=0.5, step=0.1, group=grpRisk)
+step1Mult   = input.float(3.5, "Trail Step 1 ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
+step2R      = input.float(6.0, "Trail Step 2 Threshold (R)", minval=0.5, step=0.1, group=grpRisk)
+step2Mult   = input.float(2.5, "Trail Step 2 ATR Multiplier", minval=0.5, step=0.1, group=grpRisk)
 ratchetMin  = input.float(0.005, "Min Ratchet Step (%)", minval=0.0, step=0.001, group=grpRisk)
 cooldownBar = input.int(3, "Stop-Out Cooldown (4H Bars)", minval=0, group=grpRisk)
 
@@ -140,13 +140,13 @@ if rawBuySignal and barstate.isconfirmed
 // -----------------------------------------------------------------------------
 // 4. Visual Plots & Labels
 // -----------------------------------------------------------------------------
-plot(ema1, "1H EMA 200", color=color.new(color.orange, 40), linewidth=1)
-plot(ema4, "4H EMA 200", color=color.new(color.orange, 0), linewidth=2, style=plot.style_stepline)
+plot(ema1, "1H EMA 250", color=color.new(color.orange, 40), linewidth=1)
+plot(ema4, "4H EMA 250", color=color.new(color.orange, 0), linewidth=2, style=plot.style_stepline)
 
 stColor = stDir4 < 0 ? color.new(color.teal, 0) : color.new(color.red, 0)
-plot(stLine4, "4H Supertrend (14, 4.0)", color=stColor, linewidth=2, style=plot.style_stepline)
+plot(stLine4, "4H Supertrend (14, 4.5)", color=stColor, linewidth=2, style=plot.style_stepline)
 
-plot(inPos ? stopPx : na, "Active Trailing Stop (3.0 / 4.5 ATR)", color=color.new(color.fuchsia, 0), linewidth=2, style=plot.style_linebr)
+plot(inPos ? stopPx : na, "Active Trailing Stop (3.0 / 5.5 ATR)", color=color.new(color.fuchsia, 0), linewidth=2, style=plot.style_linebr)
 
 bgcolor(regimeReady ? color.new(color.teal, 92) : na, title="Authorized Bullish Regime")
 
@@ -162,10 +162,10 @@ if showTable and barstate.islast
     table.cell(tbl, 0, 0, "Metric", text_color=color.white, text_size=size.small)
     table.cell(tbl, 1, 0, "State", text_color=color.white, text_size=size.small)
 
-    table.cell(tbl, 0, 1, "4H Close > EMA200", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 0, 1, "4H Close > EMA" + str.tostring(trendEmaLen), text_color=color.silver, text_size=size.small)
     table.cell(tbl, 1, 1, c4 > ema4 ? "YES" : "NO", text_color=c4 > ema4 ? color.lime : color.red, text_size=size.small)
 
-    table.cell(tbl, 0, 2, "4H Supertrend(4.0)", text_color=color.silver, text_size=size.small)
+    table.cell(tbl, 0, 2, "4H Supertrend(" + str.tostring(stMult, "#.1") + ")", text_color=color.silver, text_size=size.small)
     table.cell(tbl, 1, 2, stDir4 < 0 ? "BULL" : "BEAR", text_color=stDir4 < 0 ? color.lime : color.red, text_size=size.small)
 
     table.cell(tbl, 0, 3, "4H ADX >= " + str.tostring(adxMin), text_color=color.silver, text_size=size.small)

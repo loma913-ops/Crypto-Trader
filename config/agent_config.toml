@@ -78,21 +78,22 @@ adx_threshold = "25"
 require_fresh_signal = true
 
 [strategy.custom]
-trend_ema_period = 200
+trend_ema_period = 250
 st_atr_period = 14
-st_multiplier = "4.0"
+st_multiplier = "4.5"
 rsi_period = 14
 rsi_min = "45"
 rsi_max = "80"
 adx_period = 14
-adx_min = "21"
+adx_min = "24"
 require_di_bullish = true
 require_fresh_flip = true
-trail_atr_multiplier = "4.5"
-trail_step1_r = "2.5"
-trail_step1_atr_multiplier = "3.0"
-trail_step2_r = "4.0"
-trail_step2_atr_multiplier = "2.0"
+trail_atr_multiplier = "5.5"
+# Optional looser step-down ladder (or 2.5/3.0 and 4.0/2.0 for conservative step-down):
+trail_step1_r = "3.5"
+trail_step1_atr_multiplier = "3.5"
+trail_step2_r = "6.0"
+trail_step2_atr_multiplier = "2.5"
 
 [strategy.parabolic_sar]
 trend_ema_period = 200
@@ -437,10 +438,10 @@ senkou_b_period = 52
 displacement = 26
 
 [optimizer.custom]
-trend_ema_periods = [150, 200]
-st_multipliers = ["3.0", "3.5", "4.0"]
-adx_mins = ["15", "18", "21"]
-trail_atr_multipliers = ["4.0", "4.5", "5.0"]
+trend_ema_periods = [200, 250, 300]
+st_multipliers = ["4.0", "4.5", "5.0"]
+adx_mins = ["21", "24", "27"]
+trail_atr_multipliers = ["4.5", "5.0", "5.5"]
 
 [optimizer.parabolic_sar]
 trend_ema_periods = [150, 200]

@@ -4,9 +4,9 @@
     "base_asset": "BTC",
     "quote_asset": "USDC",
     "price_scale": 2,
-    "quantity_scale": 6,
-    "min_amount": "1",
-    "min_quantity": "0.000001",
+    "quantity_scale": 8,
+    "min_amount": "0.5",
+    "min_quantity": "0.00006",
     "state": "NORMAL"
   },
   "ETH_USDC": {
@@ -14,29 +14,29 @@
     "base_asset": "ETH",
     "quote_asset": "USDC",
     "price_scale": 2,
-    "quantity_scale": 6,
-    "min_amount": "1",
-    "min_quantity": "0.000001",
-    "state": "NORMAL"
-  },
-  "LINK_USDC": {
-    "symbol": "LINK_USDC",
-    "base_asset": "LINK",
-    "quote_asset": "USDC",
-    "price_scale": 4,
-    "quantity_scale": 5,
-    "min_amount": "1",
-    "min_quantity": "0.00001",
+    "quantity_scale": 8,
+    "min_amount": "0.5",
+    "min_quantity": "0.002",
     "state": "NORMAL"
   },
   "SOL_USDC": {
     "symbol": "SOL_USDC",
     "base_asset": "SOL",
     "quote_asset": "USDC",
-    "price_scale": 3,
-    "quantity_scale": 6,
-    "min_amount": "1",
-    "min_quantity": "0.000001",
+    "price_scale": 2,
+    "quantity_scale": 8,
+    "min_amount": "0.5",
+    "min_quantity": "0.05",
+    "state": "NORMAL"
+  },
+  "LINK_USDC": {
+    "symbol": "LINK_USDC",
+    "base_asset": "LINK",
+    "quote_asset": "USDC",
+    "price_scale": 5,
+    "quantity_scale": 8,
+    "min_amount": "0.5",
+    "min_quantity": "0.35",
     "state": "NORMAL"
   }
 }

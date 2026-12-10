@@ -63,14 +63,14 @@ def test_load_default_config_succeeds() -> None:
     assert cfg.backtest.no_loss_profit_factor_cap == Decimal("999.99")
     assert cfg.backtest.sensitivity_top_n == 5
     assert cfg.backtest.min_viable_canary_trades == 5
-    assert cfg.strategy.custom.trend_ema_period == 200
-    assert cfg.strategy.custom.st_multiplier == Decimal("4.0")
-    assert cfg.strategy.custom.adx_min == Decimal("21")
-    assert cfg.strategy.custom.trail_atr_multiplier == Decimal("4.5")
-    assert cfg.strategy.custom.trail_step1_r == Decimal("2.5")
-    assert cfg.strategy.custom.trail_step1_atr_multiplier == Decimal("3.0")
-    assert cfg.strategy.custom.trail_step2_r == Decimal("4.0")
-    assert cfg.strategy.custom.trail_step2_atr_multiplier == Decimal("2.0")
+    assert cfg.strategy.custom.trend_ema_period == 250
+    assert cfg.strategy.custom.st_multiplier == Decimal("4.5")
+    assert cfg.strategy.custom.adx_min == Decimal("24")
+    assert cfg.strategy.custom.trail_atr_multiplier == Decimal("5.5")
+    assert cfg.strategy.custom.trail_step1_r == Decimal("3.5")
+    assert cfg.strategy.custom.trail_step1_atr_multiplier == Decimal("3.5")
+    assert cfg.strategy.custom.trail_step2_r == Decimal("6.0")
+    assert cfg.strategy.custom.trail_step2_atr_multiplier == Decimal("2.5")
     assert cfg.comparison.strategies == (
         "donchian_ema",
         "ichimoku",
@@ -119,7 +119,7 @@ def test_missing_key_raises_config_error(tmp_path: Path) -> None:
 
 def test_watchlist_quote_mismatch_raises_config_error(tmp_path: Path) -> None:
     bad_toml = Path("config/agent_config.toml").read_text(encoding="utf-8").replace(
-        '"LINK_USDC"', '"LINK_USDC"'
+        '"LINK_USDC"', '"LINK_USDT"'
     )
     bad_file = tmp_path / "bad_pair.toml"
     bad_file.write_text(bad_toml, encoding="utf-8")
@@ -320,7 +320,7 @@ def test_leader_regime_and_portfolio_risk_config_validation(tmp_path: Path) -> N
 
     bad_steps = tmp_path / "bad_trail_steps.toml"
     bad_steps.write_text(
-        raw_toml.replace('trail_step1_r = "2.5"', 'trail_step1_r = "4.5"'),
+        raw_toml.replace('trail_step1_r = "3.5"', 'trail_step1_r = "6.5"'),
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="trail_step1_r < trail_step2_r"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,14 @@ import pytest
 
 from adapters.base import ExchangeAPIError, TradeTick
 from adapters.kraken import KrakenSpotAdapter, normalize_kraken_asset, parse_kraken_ohlc
-from backtest.fetch_candles import aggregate_trades_to_candles, fetch_symbol_history_from_trades
-from config import ExchangeConfig
+from backtest.fetch_candles import (
+    aggregate_trades_to_candles,
+    count_candle_gaps,
+    download_all,
+    fetch_symbol_history_from_trades,
+    load_cached_candles,
+)
+from config import ExchangeConfig, load_config
 from ops.rate_limit import TokenBucketRateLimiter
 
 
@@ -240,22 +247,30 @@ def test_kraken_currency_health_maps_asset_statuses() -> None:
 
 
 def test_kraken_trades_pagination_single_pass_aggregation_and_checkpoint_resume(tmp_path: Path) -> None:
-    # Direct aggregation test
+    # Direct aggregation test with a zero-trade hour (hour 1) forward-filled cleanly
     ticks = [
         TradeTick(Decimal("100"), Decimal("1.5"), 0, "b"),
         TradeTick(Decimal("105"), Decimal("0.5"), 1_000_000, "s"),
         TradeTick(Decimal("98"), Decimal("2.0"), 2_000_000, "b"),
-        TradeTick(Decimal("102"), Decimal("1.0"), 3_600_000, "b"),
+        TradeTick(Decimal("102"), Decimal("1.0"), 7_200_000, "b"),
     ]
-    bars = aggregate_trades_to_candles(ticks, 3600, 0, 7_200_000)
-    assert len(bars) == 2
+    bars = aggregate_trades_to_candles(ticks, 3600, 0, 10_800_000)
+    assert len(bars) == 3
+    assert count_candle_gaps(bars, 3600) == 0
     assert bars[0].open == Decimal("100")
     assert bars[0].high == Decimal("105")
     assert bars[0].low == Decimal("98")
     assert bars[0].close == Decimal("98")
     assert bars[0].volume == Decimal("4.0")
+    # Hour 1 (3_600_000) had 0 trades -> forward-filled flat at prev close (98) with 0 volume
     assert bars[1].open_time_ms == 3_600_000
-    assert bars[1].close == Decimal("102")
+    assert bars[1].open == Decimal("98")
+    assert bars[1].high == Decimal("98")
+    assert bars[1].low == Decimal("98")
+    assert bars[1].close == Decimal("98")
+    assert bars[1].volume == Decimal("0")
+    assert bars[2].open_time_ms == 7_200_000
+    assert bars[2].close == Decimal("102")
 
     # Paginated multi-interval + checkpoint test
     trade_calls: list[str | None] = []
@@ -312,10 +327,88 @@ def test_kraken_trades_pagination_single_pass_aggregation_and_checkpoint_resume(
     )
     assert trade_calls == ["0", "3600000000000"]
     assert not ckpt.exists()
-    assert len(by_iv["HOUR_1"]) == 3
+    # 0, 3600, 7200 have trades; 10800 is forward-filled up to end_time_ms=14400
+    assert len(by_iv["HOUR_1"]) == 4
+    assert by_iv["HOUR_1"][3].volume == Decimal("0")
     assert len(by_iv["HOUR_4"]) == 1
     assert by_iv["HOUR_4"][0].high == Decimal("120")
     assert by_iv["HOUR_4"][0].volume == Decimal("4")
+
+
+def test_download_all_incremental_update_only_fetches_from_last_cached_bar(tmp_path: Path) -> None:
+    cfg = load_config()
+    cfg = replace(
+        cfg,
+        exchange=replace(cfg.exchange, watchlist=("BTC_USDC",)),
+        strategy=replace(cfg.strategy, mtf=replace(cfg.strategy.mtf, enabled=False)),
+        backtest=replace(cfg.backtest, candles_dir=str(tmp_path), history_days=1),
+    )
+
+    since_calls: list[str | None] = []
+    t0 = 1_700_002_800_000  # Exact UTC hour boundary (23:00 UTC)
+    t1 = t0 + 3_600_000
+    t2 = t0 + 7_200_000
+    t3 = t0 + 10_800_000
+    now_holder = [t2]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/0/public/SystemStatus":
+            return httpx.Response(200, json={"error": [], "result": {"status": "online"}})
+        if request.url.path == "/0/public/AssetPairs":
+            return httpx.Response(200, json=_ASSET_PAIRS_PAYLOAD)
+        if request.url.path == "/0/public/Trades":
+            since = request.url.params.get("since")
+            since_calls.append(since)
+            if int(since or "0") < t1 * 1_000_000:
+                return httpx.Response(
+                    200,
+                    json={
+                        "error": [],
+                        "result": {
+                            "XBTUSDC": [
+                                ["100", "1", t0 / 1000, "b", "m", "", 1],
+                                ["101", "1", t1 / 1000, "b", "m", "", 2],
+                            ],
+                            "last": str(t2 * 1_000_000),
+                        },
+                    },
+                )
+            if int(since or "0") >= t3 * 1_000_000:
+                return httpx.Response(200, json={"error": [], "result": {"XBTUSDC": [], "last": str(t3 * 1_000_000)}})
+            return httpx.Response(
+                200,
+                json={
+                    "error": [],
+                    "result": {
+                        "XBTUSDC": [
+                            ["102", "2", t1 / 1000, "b", "m", "", 3],
+                            ["105", "3", t2 / 1000, "b", "m", "", 4],
+                            ["106", "1", t3 / 1000, "b", "m", "", 5],
+                        ],
+                        "last": str(t3 * 1_000_000),
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    def _factory(ex_cfg: ExchangeConfig) -> KrakenSpotAdapter:
+        client = httpx.Client(base_url="https://api.kraken.com", transport=httpx.MockTransport(handler))
+        return KrakenSpotAdapter(ex_cfg, http_client=client, sleeper=lambda _: None)
+
+    # First run: full download up to t2
+    download_all(cfg, now_ms_fn=lambda: now_holder[0], adapter_factory=_factory)
+    initial = load_cached_candles(tmp_path, "BTC_USDC", "HOUR_1")
+    assert [c.open_time_ms for c in initial] == [t0, t1]
+
+    # Second run 1 hour later: incremental must start from last cached bar (t1)
+    since_calls.clear()
+    now_holder[0] = t3
+    download_all(cfg, now_ms_fn=lambda: now_holder[0], adapter_factory=_factory)
+    assert since_calls == [str(t1 * 1_000_000)]
+    updated = load_cached_candles(tmp_path, "BTC_USDC", "HOUR_1")
+    assert [c.open_time_ms for c in updated] == [t0, t1, t2]
+    assert updated[1].close == Decimal("102")
+    assert updated[2].close == Decimal("105")
 
 
 def test_kraken_public_parsers_fail_fast_on_missing_fields() -> None:
